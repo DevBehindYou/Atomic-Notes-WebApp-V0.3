@@ -1,0 +1,55 @@
+name: Browser foundations
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: browser-foundations-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  foundations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.8'
+          channel: stable
+          cache: true
+      - name: Locked dependencies and browser identity
+        run: |
+          flutter pub get --enforce-lockfile
+          echo "CHROME_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Strict analysis and VM protocol / preview
+        run: |
+          flutter analyze --no-pub --fatal-infos --fatal-warnings
+          flutter test --no-pub test/sync_envelope_test.dart test/preview_test.dart
+      - name: Fail-closed proof parser controls
+        run: |
+          python3 tool/verify_import.py
+          python3 -m unittest discover -s tool -p 'test_browser_*_proof.py'
+      - name: Actual Chromium storage proofs and guarded startup
+        env:
+          ATOMIC_WEB_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tool/run_browser_record_proof.py
+          python3 tool/run_browser_open_proof.py
+          python3 tool/run_browser_owner_proof.py
+          python3 tool/run_browser_preimage_proof.py
+          flutter test --no-pub --platform chrome test/sync_envelope_test.dart test/web/browser_startup_test.dart
+      - name: Compile guarded release preview
+        run: flutter build web --release --no-pub
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: sanitized-browser-foundation-proofs
+          path: ci-browser-*-proof.json
+          if-no-files-found: error
+          retention-days: 1

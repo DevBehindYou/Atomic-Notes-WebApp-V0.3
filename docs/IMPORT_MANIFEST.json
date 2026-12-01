@@ -1,0 +1,229 @@
+{
+  "sourceRepository": "DevBehindYou/Atomic-Notes-App-V0.3",
+  "sourceCommit": "7468460d7e36c4936f03f9fa29084c611975e0e1",
+  "files": [
+    {
+      "path": "lib/api/sync_envelope.dart",
+      "sourceSha256": "ceb16f819b2d9f70674e47bbd04911953e8f9655b82d9d028c4ab0e7f58549d7",
+      "importedSha256": "ceb16f819b2d9f70674e47bbd04911953e8f9655b82d9d028c4ab0e7f58549d7",
+      "changes": []
+    },
+    {
+      "path": "lib/api/logout_protocol.dart",
+      "sourceSha256": "b35c85db9aae37cf160d00db44af2c5453774fd0659eb7eae8cd2fa0e44e2dfc",
+      "importedSha256": "12381450e1c5bd40e01aea07b46c28c1368fa69c3796a47cd9d030ce11905eda",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "lib/database/note.dart",
+      "sourceSha256": "f71eaa312a0f8eaa592ba0f2331ed1140c33dcff572cddd549c883d980259557",
+      "importedSha256": "f71eaa312a0f8eaa592ba0f2331ed1140c33dcff572cddd549c883d980259557",
+      "changes": []
+    },
+    {
+      "path": "lib/platform/browser_preview_gate.dart",
+      "sourceSha256": "0e1cff6fd6e9282b48486fb63d9bca5a5f66c531de7113ced4ef1e4b31b92c2d",
+      "importedSha256": "9f62a2df93811c505beb04e8fafd72c2002d8cb065737a588faab01df3a853d2",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "lib/platform/browser_record_boundary.dart",
+      "sourceSha256": "6b0ace3a5bfd7522090ef2ae09876197f8d0cef27c56ddee4e53a6ff03e289f0",
+      "importedSha256": "6b0ace3a5bfd7522090ef2ae09876197f8d0cef27c56ddee4e53a6ff03e289f0",
+      "changes": []
+    },
+    {
+      "path": "lib/platform/browser_owner_fence.dart",
+      "sourceSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
+      "importedSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
+      "changes": []
+    },
+    {
+      "path": "lib/platform/browser_record_preimages.dart",
+      "sourceSha256": "13c79335a16754f2563cfd18329543c19630ba5f079dd0dfb72c96cc26ef0d6a",
+      "importedSha256": "13c79335a16754f2563cfd18329543c19630ba5f079dd0dfb72c96cc26ef0d6a",
+      "changes": []
+    },
+    {
+      "path": "lib/theme/app_theme.dart",
+      "sourceSha256": "e189a279c052d03d67f9421cb798751cc8ef022481e1a8d3341ce597be1e17b2",
+      "importedSha256": "8f183ff8016a1cb2b84564364fa3c5fd73b6ff90d67997227b09c30daccfb0ce",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "lib/theme/app_tokens.dart",
+      "sourceSha256": "1ea1499ef7fc959d05e0575edbf0d12fa96191fbfaa9ee62e7eef2fdb63d0e4b",
+      "importedSha256": "1ea1499ef7fc959d05e0575edbf0d12fa96191fbfaa9ee62e7eef2fdb63d0e4b",
+      "changes": []
+    },
+    {
+      "path": "lib/theme/editorial.dart",
+      "sourceSha256": "642ba532976867574b7aaaabe6922ccac17a94a6b21be7c0d3d0ea42d624f05f",
+      "importedSha256": "1cd7ecc5c17e76fabf69b9c9d596ace2d07e05f8e38c66a40826ed49be3de717",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/",
+        "Remove unused InkLogoMark and its brand helper import; preview never renders it",
+        "Trim extra blank lines at EOF for clean import diff"
+      ]
+    },
+    {
+      "path": "test/sync_envelope_test.dart",
+      "sourceSha256": "614a4445470c583398b1bc7ed32d9e116a44ba7c2db220ece9b5bfc33743f1fb",
+      "importedSha256": "db8c1e21c0438b0805042adeeda7d2249bf36939a0a1ae664d9a013beed935eb",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "test/fixtures/sync_envelope_vectors.dart",
+      "sourceSha256": "346f151dce7aef81b2619f0599f2e911be74e96f6d49a3cbbcc4b3c5ce5f4703",
+      "importedSha256": "346f151dce7aef81b2619f0599f2e911be74e96f6d49a3cbbcc4b3c5ce5f4703",
+      "changes": []
+    },
+    {
+      "path": "test/fixtures/logout_fingerprints.json",
+      "sourceSha256": "e1fb28de5372a76007a043bf49b5c0964c224540398f00bee8213494346f49d0",
+      "importedSha256": "e1fb28de5372a76007a043bf49b5c0964c224540398f00bee8213494346f49d0",
+      "changes": []
+    },
+    {
+      "path": "test/web/browser_startup_test.dart",
+      "sourceSha256": "14b4decf41686470569d0d2a1818d1615539cec12693c3c8e435aa351c33df24",
+      "importedSha256": "e2d210ff08327dc3336c5d77f66e609428c56768e04a5eeccb81091419fab857",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/",
+        "Remove native Hive import and box assertions; no Hive dependency exists"
+      ]
+    },
+    {
+      "path": "test/browser_open_lifecycle_test.dart",
+      "sourceSha256": "72770ff79b5268fdfb7f48f35c49ebc24b70876edfc064680b443450639d97f0",
+      "importedSha256": "214ea96118b646c80a3807ce08a4257092aa6beaecf10f06cdfa62c4176308f3",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "test/browser_owner_fence_test.dart",
+      "sourceSha256": "0b8a851eedbc2bb2f04003cad229c5d298c6175ff53848341e6bd50465f1513f",
+      "importedSha256": "e6e2c746f684e9ad4754fce9e59ea820774e0a5feef135aa0377ea293fe8d4b6",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "test/browser_record_boundary_test.dart",
+      "sourceSha256": "d5ffbf4b7cdf5f63a5512594d4b9cdeaad0456c8323396eebc738b9f3f60437a",
+      "importedSha256": "136d23b3a01ca5e010c230785e8d95389f315520121702715a2dbc5bfc9f7574",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "test/browser_record_preimages_test.dart",
+      "sourceSha256": "e0e115d0b6ea6f7328a5bea76a2f98a717d5a7dbdcabec7ab61fefea3fe55aec",
+      "importedSha256": "b4c8d26785d1a5b885595f4e19661ab1e22f8a706b9354583569273e356c6179",
+      "changes": [
+        "package:atomic_notes/ -> package:atomic_notes_webapp/"
+      ]
+    },
+    {
+      "path": "docs/BROWSER_OPEN_LIFECYCLE_PROOF.md",
+      "sourceSha256": "dc9bf86ec118e05d794194066af8e6c7bd9b4020ff9112936a53fa49d2507af2",
+      "importedSha256": "dc9bf86ec118e05d794194066af8e6c7bd9b4020ff9112936a53fa49d2507af2",
+      "changes": []
+    },
+    {
+      "path": "docs/BROWSER_OWNER_FENCE.md",
+      "sourceSha256": "46bc1ae641a4700dd75de8a54d54aa6956e226a5a39e67f6abbcf9dcab6ebac4",
+      "importedSha256": "46bc1ae641a4700dd75de8a54d54aa6956e226a5a39e67f6abbcf9dcab6ebac4",
+      "changes": []
+    },
+    {
+      "path": "docs/BROWSER_RECORD_BOUNDARY.md",
+      "sourceSha256": "630c3948ba13bf9fb1a55948671894d52fe8fb02a9581f1aacb36e127f22afbd",
+      "importedSha256": "630c3948ba13bf9fb1a55948671894d52fe8fb02a9581f1aacb36e127f22afbd",
+      "changes": []
+    },
+    {
+      "path": "docs/BROWSER_RECORD_PREIMAGES.md",
+      "sourceSha256": "211b3c87abacc7820787687a2fc27d3f84af5e94bd977097b399aa4f151e7d75",
+      "importedSha256": "211b3c87abacc7820787687a2fc27d3f84af5e94bd977097b399aa4f151e7d75",
+      "changes": []
+    },
+    {
+      "path": "docs/SHARED_SYNC_ENVELOPE.md",
+      "sourceSha256": "f120210745d4af258df01794fa15ece6396a1f38f8085aba04578d5c6e1dcb47",
+      "importedSha256": "f120210745d4af258df01794fa15ece6396a1f38f8085aba04578d5c6e1dcb47",
+      "changes": []
+    },
+    {
+      "path": "tool/run_browser_open_proof.py",
+      "sourceSha256": "6e70e21f25a11fbe6516d24db7633e5b2801df0f75fab8a3b170614212b41d16",
+      "importedSha256": "138f2872888d7d2021d59e91b9ab581cc422a9bc22a93c79ea02cdb7c317e2e3",
+      "changes": [
+        "Trim extra blank lines at EOF for clean import diff"
+      ]
+    },
+    {
+      "path": "tool/test_browser_open_proof.py",
+      "sourceSha256": "63c91e3509c1047a6fb75a95230db91ffec011091db460c328467ab8af3d0e6e",
+      "importedSha256": "63c91e3509c1047a6fb75a95230db91ffec011091db460c328467ab8af3d0e6e",
+      "changes": []
+    },
+    {
+      "path": "tool/run_browser_owner_proof.py",
+      "sourceSha256": "5a6fc2897f833647be753ecf9e4f9bef0490b9b4427928d9223e633dff36f348",
+      "importedSha256": "7a5acaba887fc55778f90c93a862c3a560a9e9cce5881d20df4a341c92adafe9",
+      "changes": [
+        "Trim extra blank lines at EOF for clean import diff"
+      ]
+    },
+    {
+      "path": "tool/test_browser_owner_proof.py",
+      "sourceSha256": "34689e5372511cdb806b11933d038f286d9c212030322766709db411f826ddfa",
+      "importedSha256": "34689e5372511cdb806b11933d038f286d9c212030322766709db411f826ddfa",
+      "changes": []
+    },
+    {
+      "path": "tool/run_browser_record_proof.py",
+      "sourceSha256": "6a4d2449fb326c9a680797c602cc926fea029c02a02940c8cc14912163f7979f",
+      "importedSha256": "a9325be624f41d951e1f7eff8e12b8717bcceed140e678e0f2eb8c0370b18126",
+      "changes": [
+        "Trim extra blank lines at EOF for clean import diff"
+      ]
+    },
+    {
+      "path": "tool/test_browser_record_proof.py",
+      "sourceSha256": "73a55a5280eccb08f83aa64587a270a1bdda43b412a07e8fe5474cf29367baeb",
+      "importedSha256": "73a55a5280eccb08f83aa64587a270a1bdda43b412a07e8fe5474cf29367baeb",
+      "changes": []
+    },
+    {
+      "path": "tool/run_browser_preimage_proof.py",
+      "sourceSha256": "990c7cb3c757486a9556e6c4a1b14da6e4f446f502e8afc6a726a3189979318f",
+      "importedSha256": "a0b9afa05bbef4f5776ff576c3c58e6681c800a4b26ad355bb51f9b88bf9be47",
+      "changes": [
+        "Trim extra blank lines at EOF for clean import diff"
+      ]
+    },
+    {
+      "path": "tool/test_browser_preimage_proof.py",
+      "sourceSha256": "484c1343e693698bbfa112305c64ba42dfc6876f97ef8e2cad592401f6d785d4",
+      "importedSha256": "484c1343e693698bbfa112305c64ba42dfc6876f97ef8e2cad592401f6d785d4",
+      "changes": []
+    },
+    {
+      "path": "LICENSE",
+      "sourceSha256": "ba2949fbf47504060fe12493b4e283ca52e284a44b40ffcbfe13b7a2336e78ae",
+      "importedSha256": "ba2949fbf47504060fe12493b4e283ca52e284a44b40ffcbfe13b7a2336e78ae",
+      "changes": []
+    }
+  ]
+}

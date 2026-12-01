@@ -16,3 +16,9 @@ key.properties
 auth.json
 Conversation-Recovery-*/
 .DS_Store
+
+.pub-cache/
+__pycache__/
+*.py[cod]
+ci-*-proof.json
+server-fixture/
