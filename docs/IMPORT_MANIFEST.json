@@ -5,8 +5,10 @@
     {
       "path": "lib/api/sync_envelope.dart",
       "sourceSha256": "ceb16f819b2d9f70674e47bbd04911953e8f9655b82d9d028c4ab0e7f58549d7",
-      "importedSha256": "ceb16f819b2d9f70674e47bbd04911953e8f9655b82d9d028c4ab0e7f58549d7",
-      "changes": []
+      "importedSha256": "93e0ffe3d7ffded0c0b69a4b43273f7e07d0270a0d2dfb65485d206da4cbf278",
+      "changes": [
+        "C32 aligns optional important validation and ordered projection with App c93029c and Server 49435d21. Absence preserves legacy bytes."
+      ]
     },
     {
       "path": "lib/api/logout_protocol.dart",
