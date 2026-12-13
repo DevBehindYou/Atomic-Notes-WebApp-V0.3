@@ -134,6 +134,7 @@ class SyncEnvelope {
         row['body'] is! String ||
         row['items'] is! List ||
         row['pinned'] is! bool ||
+        (row.containsKey('important') && row['important'] is! bool) ||
         row['deleted'] is! bool ||
         row['created_at'] is! String ||
         (row.containsKey('updated_at') && row['updated_at'] is! String) ||
@@ -176,6 +177,7 @@ class SyncEnvelope {
       'body': row['body'],
       'items': List.unmodifiable(items),
       'pinned': row['pinned'],
+      if (row.containsKey('important')) 'important': row['important'],
       'deleted': row['deleted'],
       'created_at': row['created_at'],
       if (row.containsKey('updated_at')) 'updated_at': row['updated_at'],
