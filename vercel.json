@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/health",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/health"
+    },
+    {
+      "source": "/api/ready",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/ready"
+    }
+  ]
+}
