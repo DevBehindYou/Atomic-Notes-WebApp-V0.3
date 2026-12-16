@@ -158,6 +158,51 @@ class _MetadataFailureFixture extends GatewayClient {
 }
 
 void main() {
+  test('same-version repair remains marked until a matching pull', () async {
+    final store =
+        await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));
+    addTearDown(store.close);
+    final base = (await store.applyPull(
+        await store.read(), _page(1, [_remote('Base')])))!;
+    final note = base.notes[_note]!;
+    // The user reverted a failed local edit to its original content.
+    final local = await store.commit(base, [
+      ProfileNote.fromPortable(
+        note.toPortable(),
+        dirty: true,
+        serverVersion: 1,
+        writeRetry: true,
+        syncedSig: note.syncedSig,
+      )
+    ]);
+    final push = await store.preparePush(local, [_note],
+        mode: SyncEnvelopeMode.standard);
+    final receipt = await store.acknowledgePush(push,
+        requestId: push.push!.envelope.requestId,
+        status: 200,
+        response: {
+          'ok': true,
+          'results': [
+            {
+              'id': _note,
+              'ok': true,
+              'version': 1,
+              'updated_at': _time,
+              'unchanged': true
+            },
+          ],
+        });
+    final settled = await store.settlePush(receipt);
+    expect(settled.notes[_note]!.writeRetry, isTrue);
+    expect(settled.notes[_note]!.dirty, isTrue);
+    expect(settled.pullCursor, 1);
+    final confirmed =
+        (await store.applyPull(settled, _page(2, [_remote('Base')])))!;
+    expect(confirmed.notes[_note]!.writeRetry, isFalse);
+    expect(confirmed.notes[_note]!.dirty, isFalse);
+    expect(confirmed.pullCursor, 2);
+  });
+
   test('metadata failure permits scoped repair and re-pull after reload',
       () async {
     final context = BrowserOwnerContext(owner: newId(), epoch: 1);

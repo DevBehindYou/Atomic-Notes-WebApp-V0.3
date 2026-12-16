@@ -322,10 +322,13 @@ extension ProfileOutbox on ProfileStore {
         continue;
       }
       final changed = jsonEncode(BrowserPush._row(local)) != jsonEncode(sent);
+      final readbackPending =
+          local.writeRetry && version == local.serverVersion;
       final portable = local.toPortable();
       if (!changed) portable['updatedAt'] = push._times[id]!;
       notes[id] = ProfileNote.fromPortable(portable,
-          dirty: changed,
+          dirty: changed || readbackPending,
+          writeRetry: readbackPending,
           serverVersion: version,
           syncedSig: BrowserPush._contentSig(sent));
     }

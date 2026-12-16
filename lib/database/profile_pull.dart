@@ -34,6 +34,21 @@ extension ProfilePull on ProfileStore {
       final remote = _fromServer(row);
       if (!seen.add(remote.id)) _invalid();
       final local = notes[remote.id];
+      if (local != null &&
+          local.writeRetry &&
+          !remote.locked &&
+          local.serverVersion == remote.serverVersion &&
+          local.syncedSig == remote.contentSig) {
+        // An unchanged retry can keep the old version. A matching pull
+        // resolves that recovery, while a newer local edit remains pending.
+        final dirty = local.contentSig != remote.contentSig;
+        notes[remote.id] = ProfileNote.fromPortable(local.toPortable(),
+            dirty: dirty,
+            serverVersion: local.serverVersion,
+            syncedSig: local.syncedSig);
+        applied = true;
+        continue;
+      }
       if (local != null && local.serverVersion >= remote.serverVersion) {
         continue;
       }
