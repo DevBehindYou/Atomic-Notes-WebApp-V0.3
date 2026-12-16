@@ -48,13 +48,8 @@ final class BrowserPush {
       ]);
 
   static void _checkContent(Map<String, dynamic> row) {
-    final content = {
-      'title': row['title'],
-      'body': row['body'],
-      'items': row['items'],
-      'encV': row['enc_v'],
-      'payload': row['payload'],
-    };
+    // Matches the Server note validator's full row with normalized encV.
+    final content = {...row, 'encV': row['enc_v']};
     if ((row['title'] as String).length > 300 ||
         (row['body'] as String).length > 262144 ||
         utf8.encode(jsonEncode(content)).length > 400000) {
@@ -151,18 +146,24 @@ final class BrowserPush {
       if (base == null) _invalid();
       if (result['ok'] == false) {
         final error = result['error'];
-        if (error != 'note_write_failed' && error != 'note_conflict') {
+        const errorsAllowed = {
+          'note_write_failed',
+          'note_write_interrupted',
+          'note_conflict',
+          'note_protected',
+        };
+        if (!errorsAllowed.contains(error)) {
           _invalid();
         }
         if (result.containsKey('version')) {
           final version = result['version'];
-          if (error != 'note_conflict' ||
+          if ((error != 'note_conflict' && error != 'note_protected') ||
               version is! int ||
               version < 0 ||
               version > BrowserOwnerContext.maxEpoch) {
             _invalid();
           }
-          conflicts[id] = version;
+          if (error == 'note_conflict') conflicts[id] = version;
         }
         if (result.containsKey('updated_at')) _invalid();
         errors[id] = error as String;
@@ -207,7 +208,7 @@ extension ProfileOutbox on ProfileStore {
     final rows = <Map<String, dynamic>>[];
     for (final id in ids) {
       final note = before.notes[id];
-      if (note == null || !note.dirty) _invalid();
+      if (note == null || !note.dirty || note.remoteProtected) _invalid();
       final row = BrowserPush._row(note);
       BrowserPush._checkContent(row);
       rows.add(row);
@@ -255,6 +256,19 @@ extension ProfileOutbox on ProfileStore {
     return _write(before, before.notes, receipt);
   }
 
+  /// Release only an envelope the Server explicitly rejected before any writes.
+  Future<ProfileSnapshot> releaseUncommittedPush(
+      ProfileSnapshot before, String requestId) {
+    _checkOwner(before);
+    final push = before.push;
+    if (push == null ||
+        push.acknowledged ||
+        push.envelope.requestId != requestId) {
+      _invalid();
+    }
+    return _write(before, before.notes, null);
+  }
+
   /// Conflicts require a pull and version preservation in the transport layer.
   /// Leave the receipt intact until that work can be performed.
   Future<ProfileSnapshot> settlePush(ProfileSnapshot before,
@@ -273,8 +287,15 @@ extension ProfileOutbox on ProfileStore {
     for (final sent in push.envelope.rows) {
       final id = sent['id'] as String;
       final version = push.accepted![id];
-      if (version == null) continue;
       final local = notes[id]!;
+      if (push.failures[id] == 'note_protected') {
+        notes[id] = ProfileNote.fromPortable(local.toPortable(),
+            dirty: true,
+            remoteProtected: true,
+            serverVersion: local.serverVersion,
+            syncedSig: local.syncedSig);
+      }
+      if (version == null) continue;
       final changed = jsonEncode(BrowserPush._row(local)) != jsonEncode(sent);
       final portable = local.toPortable();
       if (!changed) portable['updatedAt'] = push._times[id]!;

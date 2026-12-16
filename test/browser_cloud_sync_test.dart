@@ -3,6 +3,7 @@ library;
 
 import 'package:atomic_notes_webapp/api/browser_sync.dart';
 import 'package:atomic_notes_webapp/api/gateway_client.dart';
+import 'package:atomic_notes_webapp/api/sync_envelope.dart';
 import 'package:atomic_notes_webapp/database/note.dart';
 import 'package:atomic_notes_webapp/database/profile_store.dart';
 import 'package:atomic_notes_webapp/platform/browser_record_boundary.dart';
@@ -69,7 +70,140 @@ class _Fixture extends GatewayClient {
   }
 }
 
+class _LimitFixture extends GatewayClient {
+  final history = <List<String>>[];
+
+  @override
+  Future<Map<String, dynamic>> pull(String owner, int after) async =>
+      _page(after);
+
+  @override
+  Future<PushReceipt> push(String owner, String immutableEnvelope) async {
+    final data = jsonDecode(immutableEnvelope) as Map;
+    final rows = (data['rows'] as List).cast<Map>();
+    history.add(rows.map((row) => row['id'] as String).toList());
+    if (rows.any((row) => row['base_version'] == 0)) {
+      throw const GatewayFailure(409, 'note_limit_reached',
+          noRowsCommitted: true);
+    }
+    return (
+      status: 200,
+      data: {
+        'ok': true,
+        'results': [
+          for (final row in rows)
+            {'id': row['id'], 'ok': true, 'version': 2, 'updated_at': _time},
+        ]
+      },
+    );
+  }
+}
+
 void main() {
+  test(
+      'a definitive limit rejection keeps new drafts and permits existing edits',
+      () async {
+    final db =
+        await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));
+    addTearDown(db.close);
+    final first =
+        (await db.applyPull(await db.read(), _page(1, [_remote('Base')])))!;
+    final newNote = newId();
+    await db.commit(first, [
+      ProfileNote.fromPortable(
+          {...first.notes[_note]!.toPortable(), 'body': 'Existing edit'},
+          dirty: true, serverVersion: 1),
+      ProfileNote(
+          id: newNote,
+          body: 'New draft',
+          dirty: true,
+          createdAt: _time,
+          updatedAt: _time),
+    ]);
+    final gateway = _LimitFixture();
+    expect(await BrowserSync(gateway, db).run(), SyncResult.atLimit);
+    expect(gateway.history, [
+      [_note, newNote],
+      [_note]
+    ]);
+    final current = await db.read();
+    expect(current.push, isNull);
+    expect(current.notes[_note]!.dirty, isFalse);
+    expect(current.notes[newNote]!.body, 'New draft');
+    expect(current.notes[newNote]!.dirty, isTrue);
+  });
+
+  test('an interrupted receipt settles successful siblings after reload',
+      () async {
+    final owner = BrowserOwnerContext(owner: newId(), epoch: 1);
+    final db = await ProfileStore.open(owner);
+    addTearDown(db.close);
+    final pendingId = newId();
+    final saved = await db.commit(await db.read(), [
+      for (final id in [_note, pendingId])
+        ProfileNote(
+            id: id,
+            dirty: true,
+            body: 'Local edit',
+            createdAt: _time,
+            updatedAt: _time),
+    ]);
+    final prepared = await db.preparePush(saved, [_note, pendingId],
+        mode: SyncEnvelopeMode.standard);
+    await db.acknowledgePush(prepared,
+        requestId: prepared.push!.envelope.requestId,
+        status: 502,
+        response: {
+          'ok': false,
+          'error': 'note_sync_failed',
+          'results': [
+            {'id': _note, 'ok': true, 'version': 1, 'updated_at': _time},
+            {'id': pendingId, 'ok': false, 'error': 'note_write_interrupted'},
+          ]
+        });
+    db.close();
+    final reopened = await ProfileStore.open(owner);
+    addTearDown(reopened.close);
+    final settled = await reopened.settlePush(await reopened.read());
+    expect(settled.push, isNull);
+    expect(settled.notes[_note]!.dirty, isFalse);
+    expect(settled.notes[pendingId]!.dirty, isTrue);
+  });
+
+  test(
+      'a protected marker removes old clean plaintext or hides an unsent draft',
+      () async {
+    for (final edited in [false, true]) {
+      final db = await ProfileStore.open(
+          BrowserOwnerContext(owner: newId(), epoch: 1));
+      addTearDown(db.close);
+      var current = (await db.applyPull(
+          await db.read(), _page(1, [_remote('Old plaintext')])))!;
+      if (edited) {
+        current = await db.commit(current, [
+          ProfileNote.fromPortable(
+              {...current.notes[_note]!.toPortable(), 'body': 'Unsent draft'},
+              dirty: true, serverVersion: 1)
+        ]);
+      }
+      final marker = {
+        ..._remote('', version: 2),
+        'title': '',
+        'enc_v': 1,
+        'protected': true
+      };
+      await db.applyPull(current, _page(2, [marker]));
+      final reloaded = await db.read();
+      final note = reloaded.notes[_note]!;
+      expect(reloaded.pullCursor, 2);
+      expect(note.locked, isTrue);
+      expect(note.remoteProtected, isTrue);
+      expect(note.body, edited ? 'Unsent draft' : '');
+      expect(note.payload, isNull);
+      expect(note.dirty, edited);
+    }
+  });
+
   test('lost response retries the exact owner-bound request after reopen',
       () async {
     final context = BrowserOwnerContext(owner: newId(), epoch: 1);

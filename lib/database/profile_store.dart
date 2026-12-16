@@ -30,6 +30,8 @@ final class ProfileNote {
   final String createdAt, updatedAt;
   final String? payload;
   final bool dirty;
+  final bool remoteProtected;
+  bool get locked => remoteProtected || payload != null;
   final int serverVersion;
   final String syncedSig;
 
@@ -57,6 +59,7 @@ final class ProfileNote {
     this.deleted = false,
     this.payload,
     this.dirty = false,
+    this.remoteProtected = false,
     this.serverVersion = 0,
     this.syncedSig = '',
   }) : items = List.unmodifiable(items) {
@@ -103,7 +106,10 @@ final class ProfileNote {
       };
 
   factory ProfileNote.fromPortable(Map<String, dynamic> value,
-      {bool dirty = false, int serverVersion = 0, String syncedSig = ''}) {
+      {bool dirty = false,
+      bool remoteProtected = false,
+      int serverVersion = 0,
+      String syncedSig = ''}) {
     try {
       final sealed = value.containsKey('payload') || value.containsKey('encV');
       if (value.length != (sealed ? 12 : 10) ||
@@ -129,6 +135,7 @@ final class ProfileNote {
         updatedAt: value['updatedAt'] as String,
         payload: value['payload'] as String?,
         dirty: dirty,
+        remoteProtected: remoteProtected,
         serverVersion: serverVersion,
         syncedSig: syncedSig,
       );
@@ -142,6 +149,7 @@ final class ProfileNote {
   Map<String, Object> _local() => {
         'note': toPortable(),
         'dirty': dirty,
+        if (remoteProtected) 'remoteProtected': true,
         'serverVersion': serverVersion,
         'syncedSig': syncedSig,
       };
@@ -207,6 +215,7 @@ final class ProfileSnapshot {
         final note = ProfileNote.fromPortable(
             entry['note'] as Map<String, dynamic>,
             dirty: entry['dirty'] as bool,
+            remoteProtected: (entry['remoteProtected'] as bool?) ?? false,
             serverVersion: entry['serverVersion'] as int,
             syncedSig: entry['syncedSig'] as String);
         if (rows.containsKey(note.id)) _invalid();
@@ -321,6 +330,17 @@ final class ProfileStore {
       {int? pullCursor}) async {
     final cursor = pullCursor ?? before.pullCursor;
     final value = ProfileSnapshot._encode(context, rows, push, cursor);
+    if (push == null && rows.values.any((note) => note.dirty && !note.locked)) {
+      final size = utf8.encode(value).length;
+      final priorSize = utf8.encode(before._raw ?? '').length;
+      // Keep room for one full validated note, its envelope, and its receipt.
+      // Earlier snapshots can still be read or reduced if already above this.
+      const reserved = 410000;
+      if (size > BrowserRecordBoundary.maxBytes - reserved &&
+          size > priorSize) {
+        _limit();
+      }
+    }
     await _fence.compareAndCommit(
         expected: context,
         expectedRecords: {_key: before._raw},

@@ -81,7 +81,8 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(browserWorkspace(gateway: gateway));
     await _waitFor(tester, find.text('New note'));
-    await tester.tap(find.text('New note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FloatingActionButton));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Text note'));
     await tester.pumpAndSettle();

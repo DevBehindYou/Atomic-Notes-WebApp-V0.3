@@ -35,6 +35,18 @@ extension ProfilePull on ProfileStore {
       if (local != null && local.serverVersion >= remote.serverVersion) {
         continue;
       }
+      if (local != null && local.dirty && remote.remoteProtected) {
+        // Stop showing stale plaintext immediately. Keep the user's unsent
+        // change private and blocked from upload until the note is unlocked.
+        notes[remote.id] = ProfileNote.fromPortable(
+          local.toPortable(),
+          dirty: true,
+          remoteProtected: true,
+          serverVersion: remote.serverVersion,
+          syncedSig: local.syncedSig,
+        );
+        continue;
+      }
       if (local != null && local.dirty) {
         // A locked note can bind ciphertext to its identity. Only re-key a
         // plain, live edit on explicit user request.
@@ -47,7 +59,9 @@ extension ProfilePull on ProfileStore {
         notes[copy.id] = copy;
       }
       notes[remote.id] = ProfileNote.fromPortable(remote.toPortable(),
-          serverVersion: remote.serverVersion, syncedSig: remote.contentSig);
+          remoteProtected: remote.remoteProtected,
+          serverVersion: remote.serverVersion,
+          syncedSig: remote.contentSig);
     }
     if (rows.isEmpty && next == before.pullCursor) return before;
     return _write(before, notes, null, pullCursor: next);
@@ -57,6 +71,7 @@ extension ProfilePull on ProfileStore {
     if (row is! Map<String, dynamic> ||
         (row['enc_v'] != 0 && row['enc_v'] != 1) ||
         (row['enc_v'] == 0 && row['payload'] != null) ||
+        (row.containsKey('protected') && row['protected'] != true) ||
         (row.containsKey('important') && row['important'] is! bool) ||
         row['version'] is! int ||
         row['version'] < 0 ||
@@ -71,6 +86,15 @@ extension ProfilePull on ProfileStore {
         row['title'] == '' &&
         row['body'] == '' &&
         (row['items'] as List).isEmpty;
+    final protected = row['protected'] == true || purgedSealed;
+    if (protected &&
+        (row['enc_v'] != 1 ||
+            row['payload'] != null ||
+            row['title'] != '' ||
+            row['body'] != '' ||
+            (row['items'] as List).isNotEmpty)) {
+      _invalid();
+    }
     return ProfileNote.fromPortable({
       'id': row['id'],
       'kind': row['kind'],
@@ -88,10 +112,10 @@ extension ProfilePull on ProfileStore {
       'deleted': row['deleted'],
       'createdAt': row['created_at'],
       'updatedAt': row['updated_at'],
-      if (row['enc_v'] == 1 && !purgedSealed) ...{
+      if (row['enc_v'] == 1 && !protected) ...{
         'encV': 1,
         'payload': row['payload'],
       },
-    }, serverVersion: row['version'] as int);
+    }, remoteProtected: protected, serverVersion: row['version'] as int);
   }
 }

@@ -1,11 +1,19 @@
 import '../database/profile_store.dart';
+import '../platform/browser_record_boundary.dart';
 import 'gateway_client.dart';
 import 'sync_envelope.dart';
 
-enum SyncResult { current, morePending, conflict, rejected }
+enum SyncResult {
+  current,
+  morePending,
+  conflict,
+  rejected,
+  atLimit,
+  lockedPending
+}
 
-/// Uploads an immutable envelope before reading cloud changes. A lost response
-/// can be retried with the same business request ID after reload.
+/// Replays frozen uploads before pulling. A definitive limit rejection retires
+/// only that envelope, leaving local edits available for a smaller update.
 final class BrowserSync {
   BrowserSync(this.gateway, this.store);
 
@@ -14,27 +22,23 @@ final class BrowserSync {
 
   Future<SyncResult> run({bool keepBoth = false}) async {
     var profile = await store.read();
-    final owner = store.context.owner;
+    var limitReached = false;
     if (profile.push != null && !profile.push!.acknowledged) {
-      final envelope = profile.push!.envelope;
-      final receipt = await gateway.push(owner, envelope.wireJson);
-      profile = await store.acknowledgePush(
-        profile,
-        requestId: envelope.requestId,
-        status: receipt.status,
-        response: receipt.data,
-      );
+      final sent = await _send(profile);
+      profile = sent.profile;
+      limitReached = sent.limitReached;
     }
     if (profile.push case final push?) {
       final hasConflict = push.failures.containsValue('note_conflict');
       if (hasConflict && !keepBoth) return SyncResult.conflict;
       profile =
           await store.settlePush(profile, retainConflictsForPull: keepBoth);
-      if (push.failures.isNotEmpty && !hasConflict) return SyncResult.rejected;
+      if (_hasRetryableRows(push) && !hasConflict) return SyncResult.rejected;
     }
 
     for (var page = 0; page < 64; page++) {
-      final response = await gateway.pull(owner, profile.pullCursor);
+      final response =
+          await gateway.pull(store.context.owner, profile.pullCursor);
       final applied =
           await store.applyPull(profile, response, keepBoth: keepBoth);
       if (applied == null) return SyncResult.conflict;
@@ -43,31 +47,83 @@ final class BrowserSync {
       if (page == 63) return SyncResult.morePending;
     }
 
-    final pending = profile.notes.values.where((note) => note.dirty).toList();
-    if (pending.isEmpty) return SyncResult.current;
-    // Keep a batch comfortably within the server and IndexedDB receipt limits.
-    final next = pending.take(6).map((note) => note.id).toList();
-    final prepared = await store.preparePush(
-      profile,
-      next,
-      mode: SyncEnvelopeMode.standard,
-    );
-    final envelope = prepared.push!.envelope;
-    final receipt = await gateway.push(owner, envelope.wireJson);
-    final acknowledged = await store.acknowledgePush(
-      prepared,
-      requestId: envelope.requestId,
-      status: receipt.status,
-      response: receipt.data,
-    );
-    final push = acknowledged.push!;
-    if (push.failures.containsValue('note_conflict')) {
-      return SyncResult.conflict;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final pending = profile.notes.values
+          .where((note) =>
+              note.dirty &&
+              !note.locked &&
+              (!limitReached || note.serverVersion > 0))
+          .toList()
+        ..sort((a, b) =>
+            (b.serverVersion > 0 ? 1 : 0) - (a.serverVersion > 0 ? 1 : 0));
+      if (pending.isEmpty) return _remaining(profile, limitReached);
+      final prepared = await _prepare(profile, pending);
+      final sent = await _send(prepared);
+      profile = sent.profile;
+      if (sent.limitReached) {
+        if (limitReached) return SyncResult.atLimit;
+        limitReached = true;
+        continue;
+      }
+      final push = profile.push!;
+      if (push.failures.containsValue('note_conflict'))
+        return SyncResult.conflict;
+      profile = await store.settlePush(profile);
+      if (_hasRetryableRows(push)) return SyncResult.rejected;
+      return _remaining(profile, limitReached);
     }
-    final settled = await store.settlePush(acknowledged);
-    if (push.failures.isNotEmpty) return SyncResult.rejected;
-    return settled.notes.values.any((note) => note.dirty)
-        ? SyncResult.morePending
-        : SyncResult.current;
+    return SyncResult.atLimit;
+  }
+
+  bool _hasRetryableRows(BrowserPush push) => push.failures.values
+      .any((code) => code != 'note_protected' && code != 'note_conflict');
+
+  SyncResult _remaining(ProfileSnapshot profile, bool limitReached) {
+    if (limitReached) return SyncResult.atLimit;
+    if (profile.notes.values.any((note) => note.dirty && !note.locked)) {
+      return SyncResult.morePending;
+    }
+    if (profile.notes.values.any((note) => note.dirty)) {
+      return SyncResult.lockedPending;
+    }
+    return SyncResult.current;
+  }
+
+  Future<ProfileSnapshot> _prepare(
+      ProfileSnapshot profile, List<ProfileNote> pending) async {
+    var size = pending.take(SyncEnvelope.maxRows).length;
+    while (true) {
+      final ids = pending.take(size).map((note) => note.id).toList();
+      try {
+        return await store.preparePush(profile, ids,
+            mode: SyncEnvelopeMode.standard);
+      } on BrowserRecordException catch (error) {
+        if (error.code != BrowserRecordFailure.limit || size <= 1) rethrow;
+        size = (size + 1) ~/ 2;
+      }
+    }
+  }
+
+  Future<({ProfileSnapshot profile, bool limitReached})> _send(
+      ProfileSnapshot profile) async {
+    final envelope = profile.push!.envelope;
+    try {
+      final receipt =
+          await gateway.push(store.context.owner, envelope.wireJson);
+      return (
+        profile: await store.acknowledgePush(profile,
+            requestId: envelope.requestId,
+            status: receipt.status,
+            response: receipt.data),
+        limitReached: false
+      );
+    } on GatewayFailure catch (error) {
+      if (!error.noRowsCommitted) rethrow;
+      return (
+        profile:
+            await store.releaseUncommittedPush(profile, envelope.requestId),
+        limitReached: true
+      );
+    }
   }
 }

@@ -121,17 +121,20 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _status = switch (outcome) {
       SyncResult.current => 'Notes are up to date.',
       SyncResult.morePending =>
-        'Some changes are pending. Press Sync to continue.',
+        'Some changes are pending. Sync can continue after any server cooldown.',
       SyncResult.conflict =>
         'A note changed on another device. Keep both versions to save your local edit as a separate note.',
       SyncResult.rejected =>
         'The server declined some notes. Local edits are still saved.',
+      SyncResult.atLimit =>
+        'The account is at its note limit. New drafts are saved in this browser.',
+      SyncResult.lockedPending =>
+        'Some pending changes belong to locked notes. Unlock them in the mobile app and sync again.',
     };
   }
 
   Future<void> _edit({ProfileNote? note, NoteKind kind = NoteKind.text}) async {
     final store = _store!;
-    final before = _profile!;
     final updated = await showDialog<ProfileNote>(
       context: context,
       barrierDismissible: false,
@@ -142,7 +145,23 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
             if (!identical(store, _store)) {
               throw StateError('The active profile changed');
             }
-            final after = await store.commit(before, [draft]);
+            final current = await store.read();
+            final latest = current.notes[draft.id];
+            if (latest != null &&
+                (note == null ||
+                    latest.locked ||
+                    latest.deleted ||
+                    latest.contentSig != note.contentSig ||
+                    latest.serverVersion != note.serverVersion)) {
+              throw StateError('The note changed in another tab');
+            }
+            final rebased = latest == null
+                ? draft
+                : ProfileNote.fromPortable(draft.toPortable(),
+                    dirty: true,
+                    serverVersion: latest.serverVersion,
+                    syncedSig: latest.syncedSig);
+            final after = await store.commit(current, [rebased]);
             if (mounted) setState(() => _profile = after);
           }),
     );
@@ -225,7 +244,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                     itemCount: notes.length,
                     itemBuilder: (_, index) {
                       final note = notes[index];
-                      final locked = note.payload != null;
+                      final locked = note.locked;
                       return Card(
                         child: ListTile(
                           leading: Icon(locked

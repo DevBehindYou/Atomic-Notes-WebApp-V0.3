@@ -29,9 +29,10 @@ extension type _Response(JSObject _) implements JSObject {
 }
 
 final class GatewayFailure implements Exception {
-  const GatewayFailure(this.status, this.code);
+  const GatewayFailure(this.status, this.code, {this.noRowsCommitted = false});
   final int status;
   final String? code;
+  final bool noRowsCommitted;
   bool get invalidSession => status == 401 || code == 'owner_mismatch';
 }
 
@@ -139,7 +140,10 @@ class GatewayClient {
             data?['error'] == 'note_sync_failed' &&
             data?['results'] is List)) {
       final code = data?['error'];
-      throw GatewayFailure(status, code is String ? code : null);
+      throw GatewayFailure(status, code is String ? code : null,
+          noRowsCommitted: status == 409 &&
+              code == 'note_limit_reached' &&
+              data?['noRowsCommitted'] == true);
     }
     if (data == null) throw const FormatException('Invalid API response');
     return (status: status, data: data);
