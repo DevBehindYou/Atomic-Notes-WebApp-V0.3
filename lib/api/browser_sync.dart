@@ -66,8 +66,9 @@ final class BrowserSync {
         continue;
       }
       final push = profile.push!;
-      if (push.failures.containsValue('note_conflict'))
+      if (push.failures.containsValue('note_conflict')) {
         return SyncResult.conflict;
+      }
       profile = await store.settlePush(profile);
       if (_hasRetryableRows(push)) return SyncResult.rejected;
       return _remaining(profile, limitReached);

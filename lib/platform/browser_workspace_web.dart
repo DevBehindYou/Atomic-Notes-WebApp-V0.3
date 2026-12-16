@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../api/browser_sync.dart';
@@ -31,6 +32,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   String? _status;
   bool _busy = false;
   bool _conflict = false;
+  ValueNotifier<bool>? _editorAccess;
+  String? _editorOwner;
 
   @override
   void initState() {
@@ -57,6 +60,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _profile = null;
     _owner = null;
     _conflict = false;
+    _editorAccess?.value = false;
   }
 
   Future<void> _checkSession() async {
@@ -77,6 +81,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _store = opened;
     _profile = await opened.read();
     _owner = owner;
+    _editorAccess?.value = owner == _editorOwner;
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -134,21 +139,33 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   }
 
   Future<void> _edit({ProfileNote? note, NoteKind kind = NoteKind.text}) async {
-    final store = _store!;
+    final owner = _owner!;
+    final access = ValueNotifier(true);
+    _editorAccess = access;
+    _editorOwner = owner;
     final updated = await showDialog<ProfileNote>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _Editor(
+          access: access,
           note: note,
           kind: note?.kind ?? kind,
           save: (draft) async {
-            if (!identical(store, _store)) {
+            final store = _store;
+            if (store == null || _owner != owner) {
               throw StateError('The active profile changed');
             }
             final current = await store.read();
+            if (!identical(store, _store)) {
+              throw StateError('The active profile changed');
+            }
             final latest = current.notes[draft.id];
+            if (latest == null && draft.id == note?.id) {
+              throw StateError('The note was removed');
+            }
             if (latest != null &&
-                (note == null ||
+                (draft.id != note?.id ||
+                    note == null ||
                     latest.locked ||
                     latest.deleted ||
                     latest.contentSig != note.contentSig ||
@@ -162,9 +179,14 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                     serverVersion: latest.serverVersion,
                     syncedSig: latest.syncedSig);
             final after = await store.commit(current, [rebased]);
-            if (mounted) setState(() => _profile = after);
+            if (mounted && identical(store, _store)) {
+              setState(() => _profile = after);
+            }
           }),
     );
+    _editorAccess = null;
+    _editorOwner = null;
+    access.dispose();
     if (mounted && updated != null) {
       setState(
           () => _status = 'Saved in this browser. Sync to send the change.');
@@ -306,7 +328,12 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
 }
 
 class _Editor extends StatefulWidget {
-  const _Editor({required this.note, required this.kind, required this.save});
+  const _Editor(
+      {required this.access,
+      required this.note,
+      required this.kind,
+      required this.save});
+  final ValueListenable<bool> access;
   final ProfileNote? note;
   final NoteKind kind;
   final Future<void> Function(ProfileNote) save;
@@ -344,9 +371,9 @@ class _EditorState extends State<_Editor> {
     super.dispose();
   }
 
-  Future<void> _save() async {
+  Future<void> _save({bool copy = false}) async {
     setState(() => _saving = true);
-    final note = widget.note;
+    final note = copy ? null : widget.note;
     final now = DateTime.now().toUtc().toIso8601String();
     try {
       final draft = ProfileNote(
@@ -381,7 +408,29 @@ class _EditorState extends State<_Editor> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: widget.access,
+        builder: (context, visible, _) {
+          if (!visible) {
+            return PopScope(
+              canPop: false,
+              child: AlertDialog(
+                title: const Text('Account changed'),
+                content: const Text(
+                    'Return to the original account in another tab, then focus this tab to resume your draft.'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Discard draft and close')),
+                ],
+              ),
+            );
+          }
+          return _buildEditor(context);
+        },
+      );
+
+  Widget _buildEditor(BuildContext context) => PopScope(
         canPop: false,
         child: AlertDialog(
           title: Text(widget.note == null ? 'New note' : 'Edit note'),
@@ -448,8 +497,13 @@ class _EditorState extends State<_Editor> {
             TextButton(
                 onPressed: _saving ? null : () => Navigator.of(context).pop(),
                 child: const Text('Cancel')),
+            if (_error != null && widget.note != null)
+              TextButton(
+                  onPressed: _saving ? null : () => _save(copy: true),
+                  child: const Text('Save as copy')),
             FilledButton(
-                onPressed: _saving ? null : _save, child: const Text('Save')),
+                onPressed: _saving ? null : () => _save(),
+                child: const Text('Save')),
           ],
         ),
       );
