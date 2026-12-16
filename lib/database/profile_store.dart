@@ -337,7 +337,8 @@ final class ProfileStore {
       // Earlier snapshots can still be read or reduced if already above this.
       const reserved = 410000;
       if (size > BrowserRecordBoundary.maxBytes - reserved &&
-          size > priorSize) {
+          (size > priorSize ||
+              !before.notes.values.any((note) => note.dirty && !note.locked))) {
         _limit();
       }
     }

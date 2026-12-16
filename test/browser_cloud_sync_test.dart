@@ -13,8 +13,10 @@ import 'dart:convert';
 const _time = '2026-12-15T08:05:00.000Z';
 const _note = '2171539e-ea88-400c-b2e4-7542d15282da';
 
-Map<String, dynamic> _remote(String body, {int version = 1}) => {
-      'id': _note,
+Map<String, dynamic> _remote(String body,
+        {int version = 1, String id = _note}) =>
+    {
+      'id': id,
       'kind': 'text',
       'title': 'Mixed Case',
       'body': body,
@@ -71,6 +73,9 @@ class _Fixture extends GatewayClient {
 }
 
 class _LimitFixture extends GatewayClient {
+  _LimitFixture({this.slots = 0});
+  final int slots;
+
   final history = <List<String>>[];
 
   @override
@@ -82,9 +87,9 @@ class _LimitFixture extends GatewayClient {
     final data = jsonDecode(immutableEnvelope) as Map;
     final rows = (data['rows'] as List).cast<Map>();
     history.add(rows.map((row) => row['id'] as String).toList());
-    if (rows.any((row) => row['base_version'] == 0)) {
-      throw const GatewayFailure(409, 'note_limit_reached',
-          noRowsCommitted: true);
+    if (rows.where((row) => row['base_version'] == 0).length > slots) {
+      throw GatewayFailure(409, 'note_limit_reached',
+          noRowsCommitted: true, availableSlots: slots);
     }
     return (
       status: 200,
@@ -100,6 +105,86 @@ class _LimitFixture extends GatewayClient {
 }
 
 void main() {
+  test('quota recovery can sync the subset of new notes that fits', () async {
+    final db =
+        await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));
+    addTearDown(db.close);
+    final ids = [newId(), newId()];
+    await db.commit(await db.read(), [
+      for (final id in ids)
+        ProfileNote(
+            id: id,
+            dirty: true,
+            body: 'Local draft',
+            createdAt: _time,
+            updatedAt: _time),
+    ]);
+    final gateway = _LimitFixture(slots: 1);
+    expect(await BrowserSync(gateway, db).run(), SyncResult.atLimit);
+    expect(gateway.history.length, 2);
+    expect(gateway.history[0].toSet(), ids.toSet());
+    expect(gateway.history[1], hasLength(1));
+    final current = await db.read();
+    expect(current.notes.values.where((note) => note.dirty), hasLength(1));
+    expect(current.push, isNull);
+  });
+
+  test('protection persists even if a sibling has a conflict', () async {
+    final db =
+        await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));
+    addTearDown(db.close);
+    final other = newId();
+    final initial = (await db.applyPull(
+        await db.read(),
+        _page(1, [
+          _remote('Cached plaintext'),
+          _remote('Original edit', id: other),
+        ])))!;
+    final dirty = await db.commit(initial, [
+      for (final note in initial.notes.values)
+        ProfileNote.fromPortable(
+            {...note.toPortable(), 'body': 'Private draft'},
+            dirty: true, serverVersion: 1),
+    ]);
+    final push = await db.preparePush(dirty, [_note, other],
+        mode: SyncEnvelopeMode.standard);
+    await db.acknowledgePush(push,
+        requestId: push.push!.envelope.requestId,
+        status: 502,
+        response: {
+          'ok': false,
+          'error': 'note_sync_failed',
+          'results': [
+            {'id': _note, 'ok': false, 'error': 'note_protected', 'version': 2},
+            {'id': other, 'ok': false, 'error': 'note_conflict', 'version': 2},
+          ]
+        });
+    final receipt = await db.read();
+    expect(receipt.notes[_note]!.locked, isTrue);
+    expect(receipt.notes[_note]!.body, 'Private draft');
+    expect(receipt.push!.failures[other], 'note_conflict');
+    final settled = await db.settlePush(receipt, retainConflictsForPull: true);
+    final marker = {
+      ..._remote('', version: 2),
+      'title': '',
+      'enc_v': 1,
+      'protected': true
+    };
+    expect(
+        await db.applyPull(
+            settled,
+            _page(2, [
+              _remote('Other device edit', id: other, version: 2),
+              marker,
+            ])),
+        isNull);
+    final after = await db.read();
+    expect(after.notes[_note]!.locked, isTrue);
+    expect(after.notes[_note]!.serverVersion, 2);
+    expect(after.pullCursor, 1);
+    expect(after.notes[other]!.body, 'Private draft');
+  });
+
   test(
       'a definitive limit rejection keeps new drafts and permits existing edits',
       () async {

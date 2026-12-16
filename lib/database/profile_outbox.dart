@@ -253,7 +253,19 @@ extension ProfileOutbox on ProfileStore {
         response['error'] != 'note_sync_failed') {
       _invalid();
     }
-    return _write(before, before.notes, receipt);
+    final notes = Map.of(before.notes);
+    for (final id in receipt.failures.keys) {
+      if (receipt.failures[id] != 'note_protected') continue;
+      final local = notes[id]!;
+      // Apply protection with the receipt even when a sibling conflict
+      // prevents settlement of the rest of this batch.
+      notes[id] = ProfileNote.fromPortable(local.toPortable(),
+          dirty: true,
+          remoteProtected: true,
+          serverVersion: local.serverVersion,
+          syncedSig: local.syncedSig);
+    }
+    return _write(before, notes, receipt);
   }
 
   /// Release only an envelope the Server explicitly rejected before any writes.

@@ -22,11 +22,11 @@ final class BrowserSync {
 
   Future<SyncResult> run({bool keepBoth = false}) async {
     var profile = await store.read();
-    var limitReached = false;
+    int? availableSlots;
     if (profile.push != null && !profile.push!.acknowledged) {
       final sent = await _send(profile);
       profile = sent.profile;
-      limitReached = sent.limitReached;
+      availableSlots = sent.availableSlots;
     }
     if (profile.push case final push?) {
       final hasConflict = push.failures.containsValue('note_conflict');
@@ -48,21 +48,22 @@ final class BrowserSync {
     }
 
     for (var attempt = 0; attempt < 2; attempt++) {
-      final pending = profile.notes.values
-          .where((note) =>
-              note.dirty &&
-              !note.locked &&
-              (!limitReached || note.serverVersion > 0))
-          .toList()
-        ..sort((a, b) =>
-            (b.serverVersion > 0 ? 1 : 0) - (a.serverVersion > 0 ? 1 : 0));
-      if (pending.isEmpty) return _remaining(profile, limitReached);
+      final dirty = profile.notes.values
+          .where((note) => note.dirty && !note.locked)
+          .toList();
+      final pending = [
+        ...dirty.where((note) => note.serverVersion > 0),
+        ...dirty
+            .where((note) => note.serverVersion == 0)
+            .take(availableSlots ?? dirty.length),
+      ];
+      if (pending.isEmpty) return _remaining(profile, availableSlots != null);
       final prepared = await _prepare(profile, pending);
       final sent = await _send(prepared);
       profile = sent.profile;
-      if (sent.limitReached) {
-        if (limitReached) return SyncResult.atLimit;
-        limitReached = true;
+      if (sent.availableSlots != null) {
+        if (availableSlots != null) return SyncResult.atLimit;
+        availableSlots = sent.availableSlots;
         continue;
       }
       final push = profile.push!;
@@ -71,7 +72,7 @@ final class BrowserSync {
       }
       profile = await store.settlePush(profile);
       if (_hasRetryableRows(push)) return SyncResult.rejected;
-      return _remaining(profile, limitReached);
+      return _remaining(profile, availableSlots != null);
     }
     return SyncResult.atLimit;
   }
@@ -80,8 +81,8 @@ final class BrowserSync {
       .any((code) => code != 'note_protected' && code != 'note_conflict');
 
   SyncResult _remaining(ProfileSnapshot profile, bool limitReached) {
-    if (limitReached) return SyncResult.atLimit;
     if (profile.notes.values.any((note) => note.dirty && !note.locked)) {
+      if (limitReached) return SyncResult.atLimit;
       return SyncResult.morePending;
     }
     if (profile.notes.values.any((note) => note.dirty)) {
@@ -105,7 +106,7 @@ final class BrowserSync {
     }
   }
 
-  Future<({ProfileSnapshot profile, bool limitReached})> _send(
+  Future<({ProfileSnapshot profile, int? availableSlots})> _send(
       ProfileSnapshot profile) async {
     final envelope = profile.push!.envelope;
     try {
@@ -116,14 +117,14 @@ final class BrowserSync {
             requestId: envelope.requestId,
             status: receipt.status,
             response: receipt.data),
-        limitReached: false
+        availableSlots: null
       );
     } on GatewayFailure catch (error) {
       if (!error.noRowsCommitted) rethrow;
       return (
         profile:
             await store.releaseUncommittedPush(profile, envelope.requestId),
-        limitReached: true
+        availableSlots: error.availableSlots ?? 0
       );
     }
   }

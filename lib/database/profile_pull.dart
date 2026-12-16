@@ -28,6 +28,8 @@ extension ProfilePull on ProfileStore {
 
     final notes = Map.of(before.notes);
     final seen = <String>{};
+    var unresolvedConflict = false;
+    var applied = false;
     for (final row in rows) {
       final remote = _fromServer(row);
       if (!seen.add(remote.id)) _invalid();
@@ -36,6 +38,7 @@ extension ProfilePull on ProfileStore {
         continue;
       }
       if (local != null && local.dirty && remote.remoteProtected) {
+        applied = true;
         // Stop showing stale plaintext immediately. Keep the user's unsent
         // change private and blocked from upload until the note is unlocked.
         notes[remote.id] = ProfileNote.fromPortable(
@@ -50,7 +53,10 @@ extension ProfilePull on ProfileStore {
       if (local != null && local.dirty) {
         // A locked note can bind ciphertext to its identity. Only re-key a
         // plain, live edit on explicit user request.
-        if (!keepBoth || local.payload != null || local.deleted) return null;
+        if (!keepBoth || local.payload != null || local.deleted) {
+          unresolvedConflict = true;
+          continue;
+        }
         final copy = ProfileNote.fromPortable(
           {...local.toPortable(), 'id': newId()},
           dirty: true,
@@ -58,10 +64,18 @@ extension ProfilePull on ProfileStore {
         if (notes.containsKey(copy.id)) _invalid();
         notes[copy.id] = copy;
       }
+      applied = true;
       notes[remote.id] = ProfileNote.fromPortable(remote.toPortable(),
           remoteProtected: remote.remoteProtected,
           serverVersion: remote.serverVersion,
           syncedSig: remote.contentSig);
+    }
+    if (unresolvedConflict) {
+      // Persist safety updates from the page. Reading it again is harmless
+      // because applied rows now have the newer revision. Do not skip the
+      // unresolved row by advancing the cursor.
+      if (applied) await _write(before, notes, null);
+      return null;
     }
     if (rows.isEmpty && next == before.pullCursor) return before;
     return _write(before, notes, null, pullCursor: next);

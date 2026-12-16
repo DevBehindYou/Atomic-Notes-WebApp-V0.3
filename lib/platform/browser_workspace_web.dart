@@ -64,10 +64,12 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   }
 
   Future<void> _checkSession() async {
+    _editorAccess?.value = false;
     final owner = await _gateway.owner();
     if (!mounted) return;
     if (owner == _owner && _store != null) {
       _profile = await _store!.read();
+      _editorAccess?.value = owner == _editorOwner;
       return;
     }
     _closeProfile();
@@ -148,6 +150,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       barrierDismissible: false,
       builder: (_) => _Editor(
           access: access,
+          verifySession: () => _run(_checkSession),
           note: note,
           kind: note?.kind ?? kind,
           save: (draft) async {
@@ -330,10 +333,12 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
 class _Editor extends StatefulWidget {
   const _Editor(
       {required this.access,
+      required this.verifySession,
       required this.note,
       required this.kind,
       required this.save});
   final ValueListenable<bool> access;
+  final Future<void> Function() verifySession;
   final ProfileNote? note;
   final NoteKind kind;
   final Future<void> Function(ProfileNote) save;
@@ -415,10 +420,14 @@ class _EditorState extends State<_Editor> {
             return PopScope(
               canPop: false,
               child: AlertDialog(
-                title: const Text('Account changed'),
+                title: const Text('Verify your account to resume'),
                 content: const Text(
-                    'Return to the original account in another tab, then focus this tab to resume your draft.'),
+                    'Your draft is still here. Sign in to the original account and verify your session.'),
                 actions: [
+                  TextButton(
+                    onPressed: widget.verifySession,
+                    child: const Text('Check session'),
+                  ),
                   TextButton(
                       onPressed: () => Navigator.of(context).pop(),
                       child: const Text('Discard draft and close')),
