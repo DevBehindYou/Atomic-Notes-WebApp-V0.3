@@ -104,7 +104,107 @@ class _LimitFixture extends GatewayClient {
   }
 }
 
+class _MetadataFailureFixture extends GatewayClient {
+  final requests = <String>[];
+  bool mismatch = false;
+  int mismatchVersion = 1;
+  bool repaired = false;
+
+  @override
+  Future<Map<String, dynamic>> pull(String owner, int after) async {
+    if (mismatch) {
+      throw GatewayFailure(409, 'note_content_mismatch',
+          noteId: _note, version: mismatchVersion);
+    }
+    if (repaired && after < 2) {
+      return _page(2, [_remote('Local edit', version: 2)]);
+    }
+    return _page(after);
+  }
+
+  @override
+  Future<PushReceipt> push(String owner, String immutableEnvelope) async {
+    final data = jsonDecode(immutableEnvelope) as Map<String, dynamic>;
+    final row = (data['rows'] as List).single as Map<String, dynamic>;
+    expect(row['id'], _note);
+    expect(row['base_version'], 1);
+    expect(row['body'], 'Local edit');
+    requests.add(data['requestId'] as String);
+    if (requests.length == 1) {
+      mismatch = true;
+      return (
+        status: 502,
+        data: {
+          'ok': false,
+          'error': 'note_sync_failed',
+          'results': [
+            {'id': _note, 'ok': false, 'error': 'note_write_failed'}
+          ],
+        },
+      );
+    }
+    mismatch = false;
+    repaired = true;
+    return (
+      status: 200,
+      data: {
+        'ok': true,
+        'results': [
+          {'id': _note, 'ok': true, 'version': 2, 'updated_at': _time}
+        ],
+      },
+    );
+  }
+}
+
 void main() {
+  test('metadata failure permits scoped repair and re-pull after reload',
+      () async {
+    final context = BrowserOwnerContext(owner: newId(), epoch: 1);
+    final first = await ProfileStore.open(context);
+    addTearDown(first.close);
+    final original = (await first.applyPull(
+        await first.read(), _page(1, [_remote('Base')])))!;
+    await first.commit(original, [
+      ProfileNote.fromPortable(
+          {...original.notes[_note]!.toPortable(), 'body': 'Local edit'},
+          dirty: true, serverVersion: 1),
+    ]);
+    final gateway = _MetadataFailureFixture();
+    expect(await BrowserSync(gateway, first).run(), SyncResult.rejected);
+    final failed = await first.read();
+    expect(failed.notes[_note]!.writeRetry, isTrue);
+    final other = newId();
+    await first.commit(failed, [
+      ProfileNote(
+          id: other,
+          body: 'Unrelated local draft',
+          dirty: true,
+          createdAt: _time,
+          updatedAt: _time),
+    ]);
+    first.close();
+    final store = await ProfileStore.open(context);
+    addTearDown(store.close);
+
+    gateway.mismatchVersion = 9;
+    await expectLater(
+        BrowserSync(gateway, store).run(), throwsA(isA<GatewayFailure>()));
+    expect(gateway.requests, hasLength(1));
+    expect((await store.read()).pullCursor, 1);
+
+    gateway.mismatchVersion = 1;
+    expect(await BrowserSync(gateway, store).run(), SyncResult.morePending);
+    expect(gateway.requests, hasLength(2));
+    expect(gateway.requests[0], isNot(gateway.requests[1]));
+    final snapshot = await store.read();
+    expect(snapshot.pullCursor, 2);
+    expect(snapshot.notes[_note]!.body, 'Local edit');
+    expect(snapshot.notes[_note]!.writeRetry, isFalse);
+    expect(snapshot.notes[_note]!.dirty, isFalse);
+    expect(snapshot.notes[other]!.dirty, isTrue);
+  });
+
   test('quota recovery can sync the subset of new notes that fits', () async {
     final db =
         await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));

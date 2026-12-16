@@ -31,6 +31,7 @@ final class ProfileNote {
   final String? payload;
   final bool dirty;
   final bool remoteProtected;
+  final bool writeRetry;
   bool get locked => remoteProtected || payload != null;
   final int serverVersion;
   final String syncedSig;
@@ -60,12 +61,14 @@ final class ProfileNote {
     this.payload,
     this.dirty = false,
     this.remoteProtected = false,
+    this.writeRetry = false,
     this.serverVersion = 0,
     this.syncedSig = '',
   }) : items = List.unmodifiable(items) {
     if (!_uuid.hasMatch(id) ||
         !_validTime(createdAt) ||
         !_validTime(updatedAt) ||
+        (writeRetry && (!dirty || locked || serverVersion == 0)) ||
         serverVersion < 0 ||
         serverVersion > BrowserOwnerContext.maxEpoch ||
         (payload != null &&
@@ -108,6 +111,7 @@ final class ProfileNote {
   factory ProfileNote.fromPortable(Map<String, dynamic> value,
       {bool dirty = false,
       bool remoteProtected = false,
+      bool writeRetry = false,
       int serverVersion = 0,
       String syncedSig = ''}) {
     try {
@@ -136,6 +140,7 @@ final class ProfileNote {
         payload: value['payload'] as String?,
         dirty: dirty,
         remoteProtected: remoteProtected,
+        writeRetry: writeRetry,
         serverVersion: serverVersion,
         syncedSig: syncedSig,
       );
@@ -150,6 +155,7 @@ final class ProfileNote {
         'note': toPortable(),
         'dirty': dirty,
         if (remoteProtected) 'remoteProtected': true,
+        if (writeRetry) 'writeRetry': true,
         'serverVersion': serverVersion,
         'syncedSig': syncedSig,
       };
@@ -216,6 +222,7 @@ final class ProfileSnapshot {
             entry['note'] as Map<String, dynamic>,
             dirty: entry['dirty'] as bool,
             remoteProtected: (entry['remoteProtected'] as bool?) ?? false,
+            writeRetry: (entry['writeRetry'] as bool?) ?? false,
             serverVersion: entry['serverVersion'] as int,
             syncedSig: entry['syncedSig'] as String);
         if (rows.containsKey(note.id)) _invalid();

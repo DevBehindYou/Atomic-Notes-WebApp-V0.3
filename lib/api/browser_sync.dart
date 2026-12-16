@@ -36,20 +36,17 @@ final class BrowserSync {
       if (_hasRetryableRows(push) && !hasConflict) return SyncResult.rejected;
     }
 
-    for (var page = 0; page < 64; page++) {
-      final response =
-          await gateway.pull(store.context.owner, profile.pullCursor);
-      final applied =
-          await store.applyPull(profile, response, keepBoth: keepBoth);
-      if (applied == null) return SyncResult.conflict;
-      profile = applied;
-      if (response['hasMore'] == false) break;
-      if (page == 63) return SyncResult.morePending;
-    }
+    final pull = await _pull(profile, keepBoth: keepBoth);
+    profile = pull.profile;
+    if (pull.stop case final reason?) return reason;
+    final retryId = pull.retryId;
 
     for (var attempt = 0; attempt < 2; attempt++) {
       final dirty = profile.notes.values
-          .where((note) => note.dirty && !note.locked)
+          .where((note) =>
+              note.dirty &&
+              !note.locked &&
+              (retryId == null || retryId == note.id))
           .toList();
       final pending = [
         ...dirty.where((note) => note.serverVersion > 0),
@@ -72,9 +69,48 @@ final class BrowserSync {
       }
       profile = await store.settlePush(profile);
       if (_hasRetryableRows(push)) return SyncResult.rejected;
+      if (retryId != null) {
+        final checked = await _pull(profile, keepBoth: keepBoth);
+        if (checked.stop case final reason?) return reason;
+        if (checked.retryId != null) return SyncResult.morePending;
+        profile = checked.profile;
+      }
       return _remaining(profile, availableSlots != null);
     }
     return SyncResult.atLimit;
+  }
+
+  Future<({ProfileSnapshot profile, SyncResult? stop, String? retryId})> _pull(
+      ProfileSnapshot profile,
+      {required bool keepBoth}) async {
+    for (var page = 0; page < 64; page++) {
+      Map<String, dynamic> response;
+      try {
+        response = await gateway.pull(store.context.owner, profile.pullCursor);
+      } on GatewayFailure catch (error) {
+        final retry = profile.notes[error.noteId];
+        if (error.status == 409 &&
+            error.code == 'note_content_mismatch' &&
+            retry != null &&
+            retry.writeRetry &&
+            retry.serverVersion == error.version) {
+          // Only the previously failed row can bypass this pull. The Server
+          // still checks its version and protection state before writing.
+          return (profile: profile, stop: null, retryId: retry.id);
+        }
+        rethrow;
+      }
+      final applied =
+          await store.applyPull(profile, response, keepBoth: keepBoth);
+      if (applied == null) {
+        return (profile: profile, stop: SyncResult.conflict, retryId: null);
+      }
+      profile = applied;
+      if (response['hasMore'] == false) {
+        return (profile: profile, stop: null, retryId: null);
+      }
+    }
+    return (profile: profile, stop: SyncResult.morePending, retryId: null);
   }
 
   bool _hasRetryableRows(BrowserPush push) => push.failures.values

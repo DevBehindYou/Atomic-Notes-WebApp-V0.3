@@ -307,7 +307,20 @@ extension ProfileOutbox on ProfileStore {
             serverVersion: local.serverVersion,
             syncedSig: local.syncedSig);
       }
-      if (version == null) continue;
+      if (version == null) {
+        final failure = push.failures[id];
+        if (!local.locked &&
+            local.serverVersion > 0 &&
+            (failure == 'note_write_failed' ||
+                failure == 'note_write_interrupted')) {
+          notes[id] = ProfileNote.fromPortable(local.toPortable(),
+              dirty: true,
+              writeRetry: true,
+              serverVersion: local.serverVersion,
+              syncedSig: local.syncedSig);
+        }
+        continue;
+      }
       final changed = jsonEncode(BrowserPush._row(local)) != jsonEncode(sent);
       final portable = local.toPortable();
       if (!changed) portable['updatedAt'] = push._times[id]!;

@@ -180,6 +180,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                 : ProfileNote.fromPortable(draft.toPortable(),
                     dirty: true,
                     serverVersion: latest.serverVersion,
+                    writeRetry: latest.writeRetry,
                     syncedSig: latest.syncedSig);
             final after = await store.commit(current, [rebased]);
             if (mounted && identical(store, _store)) {
