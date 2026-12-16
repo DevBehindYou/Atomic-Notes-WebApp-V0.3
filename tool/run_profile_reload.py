@@ -1,4 +1,5 @@
-"""Reload the compiled C31 store in two real documents in a disposable profile."""
+"""Reload C31 notes and each C32 journal checkpoint in a disposable profile."""
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -11,15 +12,35 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@contextmanager
+def disposable_profile():
+    directory = tempfile.TemporaryDirectory()
+    try:
+        yield directory.name
+    finally:
+        # Windows Chrome children can hold cache handles after the parent exits.
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if os.name != "nt" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+
+
 def prove():
     chrome = os.environ.get("CHROME_EXECUTABLE") or shutil.which("google-chrome")
     if not chrome:
         raise RuntimeError("Set CHROME_EXECUTABLE to an installed Chrome binary")
-    with tempfile.TemporaryDirectory() as temp:
+    with disposable_profile() as temp:
         output = Path(temp, "probe.js")
         subprocess.run([shutil.which("dart"), "compile", "js", "-O1", "-o",
                         str(output), "tool/profile_reload.dart"],
                        cwd=ROOT, check=True, timeout=150)
+        expected = ["/seed", "/reopen", "/pending", "/pending",
+                    "/receipt", "/settled", "/pass"]
         events = []
         done = threading.Event()
 
@@ -37,9 +58,10 @@ def prove():
                 if self.path == "/probe.js":
                     body = output.read_bytes()
                     mime = "text/javascript"
-                elif self.path in ("/seed", "/reopen", "/pass", "/fail"):
+                elif self.path in expected or self.path == "/fail":
                     events.append(self.path)
-                    body = b'<script src="/probe.js"></script>' if len(events) < 3 else b""
+                    running = events == expected[:len(events)] and self.path != "/pass"
+                    body = b'<script src="/probe.js"></script>' if running else b""
                     mime = "text/html"
                 else:
                     self.send_error(404)
@@ -49,7 +71,7 @@ def prove():
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(body)
-                if self.path in ("/pass", "/fail"):
+                if self.path in ("/pass", "/fail") or events != expected[:len(events)]:
                     done.set()
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -61,15 +83,13 @@ def prove():
                 f"http://127.0.0.1:{server.server_port}/seed",
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                if not done.wait(90) or events != ["/seed", "/reopen", "/pass"]:
-                    raise RuntimeError("Profile reload proof failed")
+                if not done.wait(90) or events != expected:
+                    raise RuntimeError(f"Profile reload proof failed at {events}")
             finally:
                 proc.terminate()
                 proc.wait(timeout=60)
                 server.shutdown()
-                if os.name == "nt":
-                    time.sleep(1)  # Chromium subprocesses release profile locks asynchronously.
-        print("Passed C31 fresh-document IndexedDB reload")
+    print("Passed C31/C32 IndexedDB reload: draft, frozen retry, edit, receipt, settlement")
 
 
 if __name__ == "__main__":

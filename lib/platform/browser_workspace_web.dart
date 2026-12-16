@@ -1,0 +1,437 @@
+import 'package:flutter/material.dart';
+
+import '../api/browser_sync.dart';
+import '../api/gateway_client.dart';
+import '../database/note.dart' show NoteKind, newId;
+import '../database/profile_store.dart';
+import 'browser_record_boundary.dart';
+
+Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
+      title: 'Atomic Notes',
+      theme: ThemeData(colorSchemeSeed: const Color(0xff5147bb)),
+      darkTheme: ThemeData(
+          colorSchemeSeed: const Color(0xffaaa3ff),
+          brightness: Brightness.dark),
+      home: _Workspace(gateway ?? GatewayClient()),
+    );
+
+class _Workspace extends StatefulWidget {
+  const _Workspace(this.gateway);
+  final GatewayClient gateway;
+
+  @override
+  State<_Workspace> createState() => _WorkspaceState();
+}
+
+class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
+  GatewayClient get _gateway => widget.gateway;
+  ProfileStore? _store;
+  ProfileSnapshot? _profile;
+  String? _owner;
+  String? _status;
+  bool _busy = false;
+  bool _conflict = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _run(_checkSession);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_busy) _run(_checkSession);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _store?.close();
+    super.dispose();
+  }
+
+  void _closeProfile() {
+    _store?.close();
+    _store = null;
+    _profile = null;
+    _owner = null;
+    _conflict = false;
+  }
+
+  Future<void> _checkSession() async {
+    final owner = await _gateway.owner();
+    if (!mounted) return;
+    if (owner == _owner && _store != null) {
+      _profile = await _store!.read();
+      return;
+    }
+    _closeProfile();
+    if (owner == null) return;
+    final opened =
+        await ProfileStore.open(BrowserOwnerContext(owner: owner, epoch: 1));
+    if (!mounted) {
+      opened.close();
+      return;
+    }
+    _store = opened;
+    _profile = await opened.read();
+    _owner = owner;
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _status = null;
+    });
+    try {
+      await action();
+    } on GatewayFailure catch (error) {
+      if (error.invalidSession) {
+        _closeProfile();
+        _status = 'Your session changed. Sign in to access your saved notes.';
+      } else {
+        _status = switch (error.code) {
+          'note_limit_reached' =>
+            'The account is at its note limit. Local edits are saved.',
+          'sync_cooldown' =>
+            'Sync is temporarily on cooldown. Local edits are saved.',
+          _ =>
+            'The server could not complete the request. Local edits are kept.',
+        };
+      }
+    } on BrowserRecordException {
+      _status =
+          'The browser could not complete the storage operation. Recheck your saved notes before retrying.';
+    } catch (_) {
+      _status =
+          'The request could not be completed. Check your connection and try again.';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sync({bool keepBoth = false}) async {
+    final store = _store!;
+    final outcome = await BrowserSync(_gateway, store).run(keepBoth: keepBoth);
+    if (!mounted) return;
+    _profile = await store.read();
+    _conflict = outcome == SyncResult.conflict;
+    _status = switch (outcome) {
+      SyncResult.current => 'Notes are up to date.',
+      SyncResult.morePending =>
+        'Some changes are pending. Press Sync to continue.',
+      SyncResult.conflict =>
+        'A note changed on another device. Keep both versions to save your local edit as a separate note.',
+      SyncResult.rejected =>
+        'The server declined some notes. Local edits are still saved.',
+    };
+  }
+
+  Future<void> _edit({ProfileNote? note, NoteKind kind = NoteKind.text}) async {
+    final store = _store!;
+    final before = _profile!;
+    final updated = await showDialog<ProfileNote>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _Editor(
+          note: note,
+          kind: note?.kind ?? kind,
+          save: (draft) async {
+            if (!identical(store, _store)) {
+              throw StateError('The active profile changed');
+            }
+            final after = await store.commit(before, [draft]);
+            if (mounted) setState(() => _profile = after);
+          }),
+    );
+    if (mounted && updated != null) {
+      setState(
+          () => _status = 'Saved in this browser. Sync to send the change.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final notes = _profile?.notes.values.where((note) => !note.deleted).toList()
+      ?..sort((a, b) {
+        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
+    final signedIn = _owner != null && notes != null;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Atomic Notes'), actions: [
+        if (signedIn) ...[
+          TextButton(
+              onPressed: _busy ? null : () => _run(_sync),
+              child: const Text('Sync')),
+          MenuAnchor(
+            builder: (context, controller, _) => IconButton(
+              tooltip: 'Account menu',
+              onPressed: _busy
+                  ? null
+                  : () => controller.isOpen
+                      ? controller.close()
+                      : controller.open(),
+              icon: const Icon(Icons.account_circle_outlined),
+            ),
+            menuChildren: [
+              MenuItemButton(
+                  onPressed: () => _run(() async {
+                        await _gateway.logout(_owner!);
+                        _closeProfile();
+                      }),
+                  child: const Text('Sign out')),
+            ],
+          ),
+        ],
+      ]),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 840),
+          child: Column(
+            children: [
+              if (_busy) const LinearProgressIndicator(),
+              if (_status case final message?)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Semantics(liveRegion: true, child: Text(message)),
+                ),
+              if (signedIn && _conflict)
+                TextButton(
+                  onPressed:
+                      _busy ? null : () => _run(() => _sync(keepBoth: true)),
+                  child: const Text('Keep both versions'),
+                ),
+              if (!signedIn)
+                Expanded(
+                  child: Center(
+                    child: FilledButton(
+                      onPressed: _busy ? null : () => _run(_gateway.beginLogin),
+                      child: const Text('Sign in with Google'),
+                    ),
+                  ),
+                )
+              else if (notes.isEmpty)
+                const Expanded(
+                    child: Center(
+                        child: Text(
+                            'No notes in this browser. Use Sync to load your cloud notes.')))
+              else
+                Expanded(
+                  child: ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                    itemCount: notes.length,
+                    itemBuilder: (_, index) {
+                      final note = notes[index];
+                      final locked = note.payload != null;
+                      return Card(
+                        child: ListTile(
+                          leading: Icon(locked
+                              ? Icons.lock_outline
+                              : note.kind == NoteKind.todo
+                                  ? Icons.checklist
+                                  : Icons.notes),
+                          title: Text(
+                              locked
+                                  ? 'Locked note'
+                                  : note.title.isEmpty
+                                      ? 'Untitled'
+                                      : note.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                              locked
+                                  ? 'Open in the mobile app'
+                                  : note.dirty
+                                      ? 'Changes pending'
+                                      : note.kind == NoteKind.todo
+                                          ? '${note.items.length} checklist items'
+                                          : note.body,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis),
+                          onTap:
+                              locked || _busy ? null : () => _edit(note: note),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      floatingActionButton: signedIn
+          ? MenuAnchor(
+              builder: (_, controller, __) => FloatingActionButton.extended(
+                onPressed: _busy
+                    ? null
+                    : () => controller.isOpen
+                        ? controller.close()
+                        : controller.open(),
+                icon: const Icon(Icons.add),
+                label: const Text('New note'),
+              ),
+              menuChildren: [
+                MenuItemButton(
+                    onPressed: () => _edit(), child: const Text('Text note')),
+                MenuItemButton(
+                    onPressed: () => _edit(kind: NoteKind.todo),
+                    child: const Text('Checklist')),
+              ],
+            )
+          : null,
+    );
+  }
+}
+
+class _Editor extends StatefulWidget {
+  const _Editor({required this.note, required this.kind, required this.save});
+  final ProfileNote? note;
+  final NoteKind kind;
+  final Future<void> Function(ProfileNote) save;
+
+  @override
+  State<_Editor> createState() => _EditorState();
+}
+
+class _ChecklistEntry {
+  _ChecklistEntry(String text, this.done)
+      : controller = TextEditingController(text: text);
+  final TextEditingController controller;
+  bool done;
+}
+
+class _EditorState extends State<_Editor> {
+  late final _title = TextEditingController(text: widget.note?.title);
+  late final _body = TextEditingController(text: widget.note?.body);
+  late final _items = [
+    for (final item
+        in widget.note?.items ?? const <({String text, bool done})>[])
+      _ChecklistEntry(item.text, item.done),
+  ];
+  late bool _important = widget.note?.important ?? false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _body.dispose();
+    for (final item in _items) {
+      item.controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    final note = widget.note;
+    final now = DateTime.now().toUtc().toIso8601String();
+    try {
+      final draft = ProfileNote(
+        id: note?.id ?? newId(),
+        kind: widget.kind,
+        title: _title.text,
+        body: _body.text,
+        items: [
+          for (final item in _items)
+            (text: item.controller.text, done: item.done),
+        ],
+        pinned: note?.pinned ?? false,
+        important: _important,
+        createdAt: note?.createdAt ?? now,
+        updatedAt: now,
+        serverVersion: note?.serverVersion ?? 0,
+        syncedSig: note?.syncedSig ?? '',
+        dirty: true,
+      );
+      validateBrowserSyncContent(draft);
+      await widget.save(draft);
+      if (mounted) Navigator.of(context).pop(draft);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error =
+              'Could not save. The note may be too large, or it changed in another tab. Your text is still here.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: Text(widget.note == null ? 'New note' : 'Edit note'),
+          scrollable: true,
+          content: SizedBox(
+            width: 520,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                    controller: _title,
+                    enabled: !_saving,
+                    maxLength: 300,
+                    decoration: const InputDecoration(labelText: 'Title')),
+                TextField(
+                    controller: _body,
+                    enabled: !_saving,
+                    maxLines: 8,
+                    minLines: 3,
+                    decoration: const InputDecoration(labelText: 'Body')),
+                if (widget.kind == NoteKind.todo) ...[
+                  for (var index = 0; index < _items.length; index++)
+                    Row(
+                      key: ObjectKey(_items[index]),
+                      children: [
+                        Checkbox(
+                          semanticLabel: 'Item ${index + 1} complete',
+                          value: _items[index].done,
+                          onChanged: _saving
+                              ? null
+                              : (value) => setState(
+                                  () => _items[index].done = value ?? false),
+                        ),
+                        Expanded(
+                            child: TextField(
+                                controller: _items[index].controller,
+                                enabled: !_saving,
+                                decoration: InputDecoration(
+                                    labelText: 'Item ${index + 1}'))),
+                      ],
+                    ),
+                  TextButton(
+                      onPressed: _saving || _items.length >= 100
+                          ? null
+                          : () => setState(
+                              () => _items.add(_ChecklistEntry('', false))),
+                      child: const Text('Add checklist item')),
+                ],
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Important'),
+                  value: _important,
+                  onChanged: _saving
+                      ? null
+                      : (value) => setState(() => _important = value),
+                ),
+                if (_error case final message?)
+                  Semantics(liveRegion: true, child: Text(message)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: _saving ? null : _save, child: const Text('Save')),
+          ],
+        ),
+      );
+}

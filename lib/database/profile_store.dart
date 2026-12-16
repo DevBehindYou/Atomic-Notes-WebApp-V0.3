@@ -2,13 +2,20 @@ import 'dart:convert';
 
 import 'package:cryptography/dart.dart';
 
+import '../api/sync_envelope.dart';
 import '../platform/browser_record_boundary.dart';
-import 'note.dart' show NoteKind;
+import 'note.dart' show NoteKind, newId;
+
+part 'profile_outbox.dart';
+part 'profile_pull.dart';
 
 Never _invalid() =>
     throw const BrowserRecordException(BrowserRecordFailure.invalidRecord);
 Never _limit() =>
     throw const BrowserRecordException(BrowserRecordFailure.limit);
+
+String _digest(Object value) => base64Url
+    .encode(const DartSha256().hashSync(utf8.encode(jsonEncode(value))).bytes);
 
 /// Immutable portable data plus device-only sync facts. The old preview Note
 /// cannot carry important or sealed notes. Never pass these through that model.
@@ -71,6 +78,10 @@ final class ProfileNote {
       _limit();
     }
   }
+
+  /// Device-only change detector. Include Important and sealed bytes, but
+  /// exclude identity, timestamps and server metadata changed by settlement.
+  String get contentSig => BrowserPush._contentSig(BrowserPush._row(this));
 
   /// Matches ArchiveNoteCodec's portable field order. Device sync facts never
   /// enter the archive, which authenticates the bytes separately.
@@ -142,15 +153,21 @@ final class ProfileSnapshot {
   final BrowserOwnerContext _context;
   final String? _raw;
   final Map<String, ProfileNote> notes;
+  final BrowserPush? push;
+  final int pullCursor;
 
-  ProfileSnapshot._(this._context, this._raw, Map<String, ProfileNote> rows)
+  ProfileSnapshot._(this._context, this._raw, Map<String, ProfileNote> rows,
+      [this.push, this.pullCursor = 0])
       : notes = Map.unmodifiable(rows);
 
-  static String _encode(Map<String, ProfileNote> rows) {
+  static String _encode(BrowserOwnerContext owner,
+      Map<String, ProfileNote> rows, BrowserPush? push, int pullCursor) {
     if (rows.length > BrowserRecordBoundary.maxRecords) _limit();
     final ids = rows.keys.toList()..sort();
     final out = StringBuffer('{"schema":1,"notes":[');
-    var bytes = utf8.encode(ProfileStore._key).length + out.length + 2;
+    final cursor = pullCursor == 0 ? '' : ',"pullCursor":$pullCursor';
+    var bytes =
+        utf8.encode(ProfileStore._key).length + out.length + cursor.length + 2;
     for (final id in ids) {
       final row = jsonEncode(rows[id]!._local());
       bytes += utf8.encode(row).length + (id == ids.first ? 0 : 1);
@@ -158,11 +175,26 @@ final class ProfileSnapshot {
       if (id != ids.first) out.write(',');
       out.write(row);
     }
-    return (out..write(']}')).toString();
+    if (push == null) return (out..write(']$cursor}')).toString();
+    // Reserve room for the receipt even if another edit fills the profile.
+    final journal = ',"push":${jsonEncode(push._encode(owner))}';
+    // A result has a 36-byte UUID, at most 16 version digits, and a
+    // 27-byte timestamp or a bounded error code, plus JSON framing.
+    final reserve =
+        push.acknowledged ? 0 : 32 + 192 * push.envelope.rows.length;
+    if (bytes + utf8.encode(journal).length + reserve >
+        BrowserRecordBoundary.maxBytes) {
+      _limit();
+    }
+    return (out
+          ..write(']$cursor')
+          ..write(journal)
+          ..write('}'))
+        .toString();
   }
 
-  static ProfileSnapshot _read(
-      BrowserOwnerContext owner, Map<String, String> raw) {
+  static Future<ProfileSnapshot> _read(
+      BrowserOwnerContext owner, Map<String, String> raw) async {
     if (raw.isEmpty) return ProfileSnapshot._(owner, null, {});
     final value = raw[ProfileStore._key];
     if (raw.length != 1 || value == null) _invalid();
@@ -182,8 +214,17 @@ final class ProfileSnapshot {
       }
       // Reject duplicate keys, unknown fields, invalid versions and lossy JS
       // number coercions instead of normalizing suspect storage on the next write.
-      if (_encode(rows) != value) _invalid();
-      return ProfileSnapshot._(owner, value, rows);
+      final push = json.containsKey('push')
+          ? await BrowserPush._read(json['push'] as Map, rows)
+          : null;
+      final cursor = json.containsKey('pullCursor') ? json['pullCursor'] : 0;
+      if (cursor is! int ||
+          cursor < 0 ||
+          cursor > BrowserOwnerContext.maxEpoch ||
+          _encode(owner, rows, push, cursor) != value) {
+        _invalid();
+      }
+      return ProfileSnapshot._(owner, value, rows, push, cursor);
     } on BrowserRecordException {
       rethrow;
     } catch (_) {
@@ -243,13 +284,17 @@ final class ProfileStore {
   Future<ProfileSnapshot> read() async =>
       ProfileSnapshot._read(context, await _fence.readSnapshot(context));
 
-  /// Deletions are explicit tombstone upserts. Nothing is silently purged.
-  Future<ProfileSnapshot> commit(
-      ProfileSnapshot before, List<ProfileNote> upserts) async {
+  void _checkOwner(ProfileSnapshot before) {
     if (before._context.owner != context.owner ||
         before._context.epoch != context.epoch) {
       throw const BrowserRecordException(BrowserRecordFailure.contextMismatch);
     }
+  }
+
+  /// Deletions are explicit tombstone upserts. Nothing is silently purged.
+  Future<ProfileSnapshot> commit(
+      ProfileSnapshot before, List<ProfileNote> upserts) async {
+    _checkOwner(before);
     if (upserts.isEmpty || upserts.length > BrowserRecordBoundary.maxRecords) {
       throw const BrowserRecordException(BrowserRecordFailure.invalidBatch);
     }
@@ -259,12 +304,28 @@ final class ProfileStore {
       if (!seen.add(note.id)) _invalid();
       rows[note.id] = note;
     }
-    final value = ProfileSnapshot._encode(rows);
+    final push = before.push;
+    if (push != null) {
+      for (final row in push.envelope.rows) {
+        final local = rows[row['id']]!;
+        if (!local.dirty || local.serverVersion != row['base_version']) {
+          _invalid();
+        }
+      }
+    }
+    return _write(before, rows, push);
+  }
+
+  Future<ProfileSnapshot> _write(
+      ProfileSnapshot before, Map<String, ProfileNote> rows, BrowserPush? push,
+      {int? pullCursor}) async {
+    final cursor = pullCursor ?? before.pullCursor;
+    final value = ProfileSnapshot._encode(context, rows, push, cursor);
     await _fence.compareAndCommit(
         expected: context,
         expectedRecords: {_key: before._raw},
         puts: {_key: value});
-    return ProfileSnapshot._(context, value, rows);
+    return ProfileSnapshot._(context, value, rows, push, cursor);
   }
 
   /// All handles from the old epoch become stale, including this one.
