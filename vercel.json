@@ -8,6 +8,30 @@
     {
       "source": "/api/ready",
       "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/ready"
+    },
+    {
+      "source": "/api/browser/session",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/session"
+    },
+    {
+      "source": "/api/browser/login",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/login"
+    },
+    {
+      "source": "/api/browser/finish",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/finish"
+    },
+    {
+      "source": "/api/browser/logout",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/logout"
+    },
+    {
+      "source": "/api/browser/notes/pull",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/notes/pull"
+    },
+    {
+      "source": "/api/browser/notes/push",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/notes/push"
     }
   ]
 }
