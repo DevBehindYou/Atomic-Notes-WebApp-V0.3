@@ -158,7 +158,67 @@ class _MetadataFailureFixture extends GatewayClient {
 }
 
 void main() {
-  test('same-version repair remains marked until a matching pull', () async {
+  for (final newerDraft in [false, true]) {
+    test(
+        'verified unchanged acknowledgement settles with no new pull row '
+        '(newer draft: $newerDraft)', () async {
+      final owner = BrowserOwnerContext(owner: newId(), epoch: 1);
+      final opened = await ProfileStore.open(owner);
+      addTearDown(opened.close);
+      final base = (await opened.applyPull(
+          await opened.read(), _page(1, [_remote('Base')])))!;
+      final original = base.notes[_note]!;
+      final dirty = await opened.commit(base, [
+        ProfileNote.fromPortable(original.toPortable(),
+            dirty: true,
+            writeRetry: true,
+            serverVersion: 1,
+            syncedSig: original.syncedSig),
+      ]);
+      var push = await opened.preparePush(dirty, [_note],
+          mode: SyncEnvelopeMode.standard);
+      if (newerDraft) {
+        push = await opened.commit(push, [
+          ProfileNote.fromPortable(
+              {...original.toPortable(), 'body': 'New draft'},
+              dirty: true,
+              writeRetry: true,
+              serverVersion: 1,
+              syncedSig: original.syncedSig),
+        ]);
+      }
+      await opened.acknowledgePush(push,
+          requestId: push.push!.envelope.requestId,
+          status: 200,
+          response: {
+            'ok': true,
+            'results': [
+              {
+                'id': _note,
+                'ok': true,
+                'version': 1,
+                'updated_at': _time,
+                'unchanged': true
+              },
+            ],
+          });
+      opened.close();
+
+      final store = await ProfileStore.open(owner);
+      addTearDown(store.close);
+      final settled = await store.settlePush(await store.read());
+      final afterEmptyPull = (await store.applyPull(settled, _page(1)))!;
+      expect(afterEmptyPull.pullCursor, 1);
+      expect(afterEmptyPull.push, isNull);
+      expect(afterEmptyPull.notes[_note]!.writeRetry, isFalse);
+      expect(afterEmptyPull.notes[_note]!.dirty, newerDraft);
+      expect(
+          afterEmptyPull.notes[_note]!.body, newerDraft ? 'New draft' : 'Base');
+    });
+  }
+
+  test('unverified same-version repair remains marked until a matching pull',
+      () async {
     final store =
         await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));
     addTearDown(store.close);
@@ -188,7 +248,6 @@ void main() {
               'ok': true,
               'version': 1,
               'updated_at': _time,
-              'unchanged': true
             },
           ],
         });

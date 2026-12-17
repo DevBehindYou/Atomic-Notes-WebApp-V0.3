@@ -8,12 +8,14 @@ final class BrowserPush {
   final Map<String, String> failures;
   final Map<String, String> _times;
   final Map<String, int> conflictVersions;
+  final Set<String> _unchanged;
 
   BrowserPush._(this.envelope,
       [this.accepted,
       this.failures = const {},
       this._times = const {},
-      this.conflictVersions = const {}]);
+      this.conflictVersions = const {},
+      this._unchanged = const <String>{}]);
 
   bool get acknowledged => accepted != null;
 
@@ -69,7 +71,8 @@ final class BrowserPush {
                 'id': row['id'],
                 'ok': true,
                 'version': accepted![row['id']],
-                'updated_at': _times[row['id']]
+                'updated_at': _times[row['id']],
+                if (_unchanged.contains(row['id'])) 'unchanged': true,
               }
             else
               {
@@ -139,6 +142,7 @@ final class BrowserPush {
     final times = <String, String>{};
     final errors = <String, String>{};
     final conflicts = <String, int>{};
+    final unchanged = <String>{};
     for (final result in results) {
       if (result is! Map || result['id'] is! String) _invalid();
       final id = result['id'] as String;
@@ -165,7 +169,10 @@ final class BrowserPush {
           }
           if (error == 'note_conflict') conflicts[id] = version;
         }
-        if (result.containsKey('updated_at')) _invalid();
+        if (result.containsKey('updated_at') ||
+            result.containsKey('unchanged')) {
+          _invalid();
+        }
         errors[id] = error as String;
       } else {
         final version = result['version'];
@@ -180,6 +187,10 @@ final class BrowserPush {
             !ProfileNote._validTime(updated)) {
           _invalid();
         }
+        if (result.containsKey('unchanged')) {
+          if (result['unchanged'] != true || version != base) _invalid();
+          unchanged.add(id);
+        }
         versions[id] = version;
         times[id] = updated;
       }
@@ -189,7 +200,8 @@ final class BrowserPush {
         Map.unmodifiable(versions),
         Map.unmodifiable(errors),
         Map.unmodifiable(times),
-        Map.unmodifiable(conflicts));
+        Map.unmodifiable(conflicts),
+        Set.unmodifiable(unchanged));
   }
 }
 
@@ -322,8 +334,9 @@ extension ProfileOutbox on ProfileStore {
         continue;
       }
       final changed = jsonEncode(BrowserPush._row(local)) != jsonEncode(sent);
-      final readbackPending =
-          local.writeRetry && version == local.serverVersion;
+      final readbackPending = local.writeRetry &&
+          version == local.serverVersion &&
+          !push._unchanged.contains(id);
       final portable = local.toPortable();
       if (!changed) portable['updatedAt'] = push._times[id]!;
       notes[id] = ProfileNote.fromPortable(portable,
