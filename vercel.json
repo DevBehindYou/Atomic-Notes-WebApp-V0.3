@@ -33,5 +33,8 @@
       "source": "/api/browser/notes/push",
       "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/notes/push"
     }
-  ]
+  ],
+  "installCommand": "echo 'Flutter dependencies are installed by the build'",
+  "buildCommand": "git clone --depth 1 --branch 3.44.8 https://github.com/flutter/flutter.git /tmp/atomic-pilot-flutter && /tmp/atomic-pilot-flutter/bin/flutter pub get --enforce-lockfile && /tmp/atomic-pilot-flutter/bin/flutter build web --release --no-pub --dart-define=ATOMIC_WEB_WORKSPACE=true",
+  "outputDirectory": "build/web"
 }
