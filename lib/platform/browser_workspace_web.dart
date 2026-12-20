@@ -102,6 +102,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
         _status = switch (error.code) {
           'note_limit_reached' =>
             'The account is at its note limit. Local edits are saved.',
+          'insufficient_energy' when error.status == 409 =>
+            'Not enough energy to sync. Your changes are saved in this browser. Try again when you have more energy.',
           'sync_cooldown' =>
             'Sync is temporarily on cooldown. Local edits are saved.',
           _ =>
