@@ -20,14 +20,12 @@ final class BrowserSync {
   final GatewayClient gateway;
   final ProfileStore store;
 
-  Future<SyncResult> run({bool keepBoth = false}) async {
+  /// Each user action can dispatch at most one standard upload. A slot hint
+  /// applies only to a manually requested smaller batch, never to a replay.
+  Future<SyncResult> run({bool keepBoth = false, int? availableSlots}) async {
     var profile = await store.read();
-    int? availableSlots;
-    if (profile.push != null && !profile.push!.acknowledged) {
-      final sent = await _send(profile);
-      profile = sent.profile;
-      availableSlots = sent.availableSlots;
-    }
+    final replay = profile.push != null && !profile.push!.acknowledged;
+    if (replay) profile = await _send(profile);
     if (profile.push case final push?) {
       final hasConflict = push.failures.containsValue('note_conflict');
       if (hasConflict && !keepBoth) return SyncResult.conflict;
@@ -39,45 +37,37 @@ final class BrowserSync {
     final pull = await _pull(profile, keepBoth: keepBoth);
     profile = pull.profile;
     if (pull.stop case final reason?) return reason;
+    if (replay) return _remaining(profile, false);
     final retryId = pull.retryId;
 
-    for (var attempt = 0; attempt < 2; attempt++) {
-      final dirty = profile.notes.values
-          .where((note) =>
-              note.dirty &&
-              !note.locked &&
-              (retryId == null || retryId == note.id))
-          .toList();
-      final pending = [
-        ...dirty.where((note) => note.serverVersion > 0),
-        ...dirty
-            .where((note) => note.serverVersion == 0)
-            .take(availableSlots ?? dirty.length),
-      ];
-      if (pending.isEmpty) return _remaining(profile, availableSlots != null);
-      final prepared = await _prepare(profile, pending);
-      final sent = await _send(prepared);
-      profile = sent.profile;
-      if (sent.availableSlots != null) {
-        if (availableSlots != null) return SyncResult.atLimit;
-        availableSlots = sent.availableSlots;
-        continue;
-      }
-      final push = profile.push!;
-      if (push.failures.containsValue('note_conflict')) {
-        return SyncResult.conflict;
-      }
-      profile = await store.settlePush(profile);
-      if (_hasRetryableRows(push)) return SyncResult.rejected;
-      if (retryId != null) {
-        final checked = await _pull(profile, keepBoth: keepBoth);
-        if (checked.stop case final reason?) return reason;
-        if (checked.retryId != null) return SyncResult.morePending;
-        profile = checked.profile;
-      }
-      return _remaining(profile, availableSlots != null);
+    final dirty = profile.notes.values
+        .where((note) =>
+            note.dirty &&
+            !note.locked &&
+            (retryId == null || retryId == note.id))
+        .toList();
+    final pending = [
+      ...dirty.where((note) => note.serverVersion > 0),
+      ...dirty
+          .where((note) => note.serverVersion == 0)
+          .take(availableSlots ?? dirty.length),
+    ];
+    if (pending.isEmpty) return _remaining(profile, availableSlots != null);
+    final prepared = await _prepare(profile, pending);
+    profile = await _send(prepared);
+    final push = profile.push!;
+    if (push.failures.containsValue('note_conflict')) {
+      return SyncResult.conflict;
     }
-    return SyncResult.atLimit;
+    profile = await store.settlePush(profile);
+    if (_hasRetryableRows(push)) return SyncResult.rejected;
+    if (retryId != null) {
+      final checked = await _pull(profile, keepBoth: keepBoth);
+      if (checked.stop case final reason?) return reason;
+      if (checked.retryId != null) return SyncResult.morePending;
+      profile = checked.profile;
+    }
+    return _remaining(profile, availableSlots != null);
   }
 
   Future<({ProfileSnapshot profile, SyncResult? stop, String? retryId})> _pull(
@@ -142,26 +132,22 @@ final class BrowserSync {
     }
   }
 
-  Future<({ProfileSnapshot profile, int? availableSlots})> _send(
-      ProfileSnapshot profile) async {
+  Future<ProfileSnapshot> _send(ProfileSnapshot profile) async {
     final envelope = profile.push!.envelope;
+    final PushReceipt receipt;
     try {
-      final receipt =
-          await gateway.push(store.context.owner, envelope.wireJson);
-      return (
-        profile: await store.acknowledgePush(profile,
-            requestId: envelope.requestId,
-            status: receipt.status,
-            response: receipt.data),
-        availableSlots: null
-      );
+      receipt = await gateway.push(store.context.owner, envelope.wireJson);
     } on GatewayFailure catch (error) {
-      if (!error.noRowsCommitted) rethrow;
-      return (
-        profile:
-            await store.releaseUncommittedPush(profile, envelope.requestId),
-        availableSlots: error.availableSlots ?? 0
-      );
+      if (error.status == 409 &&
+          error.code == 'note_limit_reached' &&
+          error.noRowsCommitted) {
+        await store.releaseUncommittedPush(profile, envelope.requestId);
+      }
+      rethrow;
     }
+    return store.acknowledgePush(profile,
+        requestId: envelope.requestId,
+        status: receipt.status,
+        response: receipt.data);
   }
 }
