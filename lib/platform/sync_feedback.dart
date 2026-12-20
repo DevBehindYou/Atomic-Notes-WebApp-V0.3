@@ -1,5 +1,17 @@
 import '../api/gateway_failure.dart';
 
+String uploadCooldownMessage(DateTime retryAt) {
+  // Round the displayed second up so following the prompt is never early.
+  final instant = retryAt.toUtc();
+  final local = instant.add(const Duration(microseconds: 999999)).toLocal();
+  String two(int value) => value.toString().padLeft(2, '0');
+  final date = '${local.year}-${two(local.month)}-${two(local.day)}';
+  final time = '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+  return 'Sync is on cooldown. No energy was charged. '
+      'Your changes are saved in this browser. '
+      'Select Sync again at $date $time local time.';
+}
+
 String _waitTime(int seconds) {
   final wait = Duration(seconds: seconds);
   String unit(int count, String name) => '$count $name${count == 1 ? '' : 's'}';

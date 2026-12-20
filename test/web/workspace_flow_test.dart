@@ -106,7 +106,56 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   expect(finder, findsOneWidget);
 }
 
+class _CooldownGateway extends _Gateway {
+  final attempts = <String>[];
+
+  @override
+  Future<PushReceipt> push(String owner, String immutableEnvelope) async {
+    attempts.add(immutableEnvelope);
+    if (attempts.length == 1) {
+      throw const GatewayFailure(429, 'sync_cooldown', retryAfterSeconds: 300);
+    }
+    return super.push(owner, immutableEnvelope);
+  }
+}
+
 void main() {
+  testWidgets('cooldown blocks duplicate upload but preserves manual replay after reload',
+      (tester) async {
+    final gateway = _CooldownGateway();
+    gateway.activeOwner = gateway.id;
+    await tester.runAsync(() async {
+      final store = await ProfileStore.open(
+          BrowserOwnerContext(owner: gateway.id, epoch: 1));
+      try {
+        await _saveDraft(store, 'Cooling down');
+      } finally {
+        store.close();
+      }
+    });
+    await tester.pumpWidget(browserWorkspace(gateway: gateway));
+    await _waitFor(tester, find.text('Cooling down'));
+    await tester.tap(find.text('Sync'));
+    await _waitFor(tester, find.textContaining('Sync is on cooldown.'));
+    await tester.tap(find.text('Sync'));
+    for (var i = 0; i < 60; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.byType(LinearProgressIndicator).evaluate().isEmpty) break;
+    }
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(gateway.attempts, hasLength(1));
+    expect(find.text('Changes pending'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(browserWorkspace(gateway: gateway));
+    await _waitFor(tester, find.text('Cooling down'));
+    expect(gateway.attempts, hasLength(1));
+    await tester.tap(find.text('Sync'));
+    await _waitFor(tester, find.text('Notes are up to date.'));
+    expect(gateway.attempts, hasLength(2));
+    expect(gateway.attempts.first, gateway.attempts.last);
+  });
+
   test('CT34 replays the same pending push across grants of 20, 21, then 20',
       () async {
     final gateway = _EnergyGateway();
