@@ -3,8 +3,11 @@ library;
 
 import 'dart:convert';
 
+import 'package:atomic_notes_webapp/api/browser_sync.dart';
 import 'package:atomic_notes_webapp/api/gateway_client.dart';
 import 'package:atomic_notes_webapp/database/note.dart';
+import 'package:atomic_notes_webapp/database/profile_store.dart';
+import 'package:atomic_notes_webapp/platform/browser_record_boundary.dart';
 import 'package:atomic_notes_webapp/platform/browser_workspace_web.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +59,43 @@ class _Gateway extends GatewayClient {
   }
 }
 
+// The daily grant belongs to the server. The browser sees only a refusal
+// or a standard receipt, never a grant amount or a wallet balance.
+class _EnergyGateway extends _Gateway {
+  static const cost = 5;
+  int balance = 0;
+  final attempts = <String>[];
+
+  @override
+  Future<PushReceipt> push(String owner, String immutableEnvelope) async {
+    expect(owner, id);
+    attempts.add(immutableEnvelope);
+    final envelope = jsonDecode(immutableEnvelope) as Map;
+    expect(envelope.keys, unorderedEquals(['requestId', 'mode', 'rows']));
+    expect(envelope['mode'], 'standard');
+    if (balance < cost) throw const GatewayFailure(409, 'insufficient_energy');
+    final receipt = await super.push(owner, immutableEnvelope);
+    balance -= cost;
+    return (
+      status: receipt.status,
+      data: {...receipt.data, 'charged': cost, 'refunded': 0},
+    );
+  }
+}
+
+Future<void> _saveDraft(ProfileStore store, String title) async {
+  const time = '2026-12-15T08:05:00.000Z';
+  await store.commit(await store.read(), [
+    ProfileNote(
+        id: newId(),
+        title: title,
+        body: 'Local draft',
+        dirty: true,
+        createdAt: time,
+        updatedAt: time),
+  ]);
+}
+
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   for (var attempt = 0; attempt < 60; attempt++) {
     await tester
@@ -67,6 +107,64 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  test('CT34 replays the same pending push across grants of 20, 21, then 20',
+      () async {
+    final gateway = _EnergyGateway();
+    final owner = BrowserOwnerContext(owner: gateway.id, epoch: 1);
+    var store = await ProfileStore.open(owner);
+    addTearDown(() => store.close());
+    for (final grant in [20, 21, 20]) {
+      await _saveDraft(store, 'Draft ${gateway.sent.length}');
+      await expectLater(
+          BrowserSync(gateway, store).run(),
+          throwsA(isA<GatewayFailure>()
+              .having((e) => e.code, 'code', 'insufficient_energy')));
+      final frozen = (await store.read()).push!.envelope.wireJson;
+      expect(gateway.attempts.last, frozen);
+      store.close();
+
+      gateway.balance += grant;
+      store = await ProfileStore.open(owner);
+      expect(await BrowserSync(gateway, store).run(), SyncResult.current);
+      expect(gateway.attempts.last, frozen);
+      final saved = await store.read();
+      expect(saved.push, isNull);
+      expect(saved.notes.values.every((note) => !note.dirty), isTrue);
+      // Model three other standard syncs between daily grants.
+      gateway.balance -= 3 * _EnergyGateway.cost;
+    }
+    expect(gateway.balance, 1);
+    expect(gateway.attempts, hasLength(6));
+    expect(gateway.sent.map((row) => row['title']),
+        ['Draft 0', 'Draft 1', 'Draft 2']);
+  });
+
+  testWidgets('insufficient energy explains the pending draft and allows retry',
+      (tester) async {
+    final gateway = _EnergyGateway();
+    gateway.activeOwner = gateway.id;
+    await tester.runAsync(() async {
+      final store = await ProfileStore.open(
+          BrowserOwnerContext(owner: gateway.id, epoch: 1));
+      try {
+        await _saveDraft(store, 'Waiting for energy');
+      } finally {
+        store.close();
+      }
+    });
+    await tester.pumpWidget(browserWorkspace(gateway: gateway));
+    await _waitFor(tester, find.text('Waiting for energy'));
+    await tester.tap(find.text('Sync'));
+    await _waitFor(tester, find.textContaining('Not enough energy'));
+    expect(find.text('Changes pending'), findsOneWidget);
+    final pending = gateway.attempts.single;
+    gateway.balance = _EnergyGateway.cost;
+    await tester.tap(find.text('Sync'));
+    await _waitFor(tester, find.text('Notes are up to date.'));
+    expect(gateway.attempts, [pending, pending]);
+    expect(find.text('Changes pending'), findsNothing);
+  });
+
   testWidgets('sign in entry, save local note, reopen, sync and sign out',
       (tester) async {
     final gateway = _Gateway();
