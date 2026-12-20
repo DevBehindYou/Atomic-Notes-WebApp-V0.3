@@ -40,6 +40,7 @@ class _Fixture extends GatewayClient {
   Map<String, dynamic> page = _page(1, [_remote('Server copy')]);
   final envelopes = <String>[];
   bool loseFirstResponse = true;
+  GatewayFailure failure = const GatewayFailure(503, null);
 
   @override
   Future<Map<String, dynamic>> pull(String owner, int after) async {
@@ -53,7 +54,7 @@ class _Fixture extends GatewayClient {
     envelopes.add(immutableEnvelope);
     if (loseFirstResponse) {
       loseFirstResponse = false;
-      throw const GatewayFailure(503, null);
+      throw failure;
     }
     final envelope = jsonDecode(immutableEnvelope) as Map;
     final row = (envelope['rows'] as List).single as Map;
@@ -88,8 +89,12 @@ class _LimitFixture extends GatewayClient {
     final rows = (data['rows'] as List).cast<Map>();
     history.add(rows.map((row) => row['id'] as String).toList());
     if (rows.where((row) => row['base_version'] == 0).length > slots) {
-      throw GatewayFailure(409, 'note_limit_reached',
-          noRowsCommitted: true, availableSlots: slots);
+      throw GatewayFailure.fromResponse(409, {
+        'error': 'note_limit_reached',
+        'noRowsCommitted': true,
+        'limit': 120,
+        'availableSlots': slots,
+      });
     }
     return (
       status: 200,
@@ -309,7 +314,7 @@ void main() {
     expect(snapshot.notes[other]!.dirty, isTrue);
   });
 
-  test('quota recovery can sync the subset of new notes that fits', () async {
+  test('only a separate manual sync sends the subset of new notes that fits', () async {
     final db =
         await ProfileStore.open(BrowserOwnerContext(owner: newId(), epoch: 1));
     addTearDown(db.close);
@@ -324,7 +329,13 @@ void main() {
             updatedAt: _time),
     ]);
     final gateway = _LimitFixture(slots: 1);
-    expect(await BrowserSync(gateway, db).run(), SyncResult.atLimit);
+    await expectLater(BrowserSync(gateway, db).run(),
+        throwsA(isA<GatewayFailure>().having((e) => e.availableSlots, 'slots', 1)));
+    expect(gateway.history, hasLength(1));
+    final refused = await db.read();
+    expect(refused.push, isNull);
+    expect(refused.notes.values.every((note) => note.dirty), isTrue);
+    expect(await BrowserSync(gateway, db).run(availableSlots: 1), SyncResult.atLimit);
     expect(gateway.history.length, 2);
     expect(gateway.history[0].toSet(), ids.toSet());
     expect(gateway.history[1], hasLength(1));
@@ -410,7 +421,11 @@ void main() {
           updatedAt: _time),
     ]);
     final gateway = _LimitFixture();
-    expect(await BrowserSync(gateway, db).run(), SyncResult.atLimit);
+    await expectLater(BrowserSync(gateway, db).run(),
+        throwsA(isA<GatewayFailure>().having((e) => e.availableSlots, 'slots', 0)));
+    expect(gateway.history, hasLength(1));
+    expect((await db.read()).notes[_note]!.dirty, isTrue);
+    expect(await BrowserSync(gateway, db).run(availableSlots: 0), SyncResult.atLimit);
     expect(gateway.history, [
       [_note, newNote],
       [_note]
@@ -492,6 +507,49 @@ void main() {
       expect(note.dirty, edited);
     }
   });
+
+  for (final (status, code) in [
+    (429, 'sync_cooldown'),
+    (429, 'quota_refusal_rate_limited'),
+    (409, 'note_limit_reached'),
+  ]) {
+    test('$code without a definitive receipt preserves the frozen upload and newer edit', () async {
+      final context = BrowserOwnerContext(owner: newId(), epoch: 1);
+      final gateway = _Fixture(context.owner)
+        ..failure = GatewayFailure.fromResponse(status, {
+          'error': code,
+          'retry_after_seconds': 604800,
+          'noRowsCommitted': status == 429,
+          'availableSlots': 0,
+        });
+      final first = await ProfileStore.open(context);
+      addTearDown(first.close);
+      final base = (await first.applyPull(
+          await first.read(), _page(1, [_remote('Server copy')])))!;
+      final original = base.notes[_note]!;
+      ProfileNote edit(String body) => ProfileNote.fromPortable(
+          {...original.toPortable(), 'body': body},
+          dirty: true, serverVersion: 1, syncedSig: original.syncedSig);
+      await first.commit(base, [edit('First edit')]);
+      await expectLater(BrowserSync(gateway, first).run(), throwsA(same(gateway.failure)));
+      final pending = await first.read();
+      final frozen = pending.push!.envelope.wireJson;
+      expect(gateway.envelopes, [frozen]);
+      await first.commit(pending, [edit('Newer edit')]);
+      first.close();
+
+      final reopened = await ProfileStore.open(context);
+      addTearDown(reopened.close);
+      expect((await reopened.read()).push!.envelope.wireJson, frozen);
+      expect(await BrowserSync(gateway, reopened).run(), SyncResult.morePending);
+      expect(gateway.envelopes, [frozen, frozen]);
+      final current = await reopened.read();
+      expect(current.push, isNull);
+      expect(current.notes[_note]!.body, 'Newer edit');
+      expect(current.notes[_note]!.dirty, isTrue);
+      expect(current.notes[_note]!.serverVersion, 2);
+    });
+  }
 
   test('lost response retries the exact owner-bound request after reopen',
       () async {

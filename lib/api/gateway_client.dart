@@ -1,6 +1,10 @@
 import 'dart:convert';
 import 'dart:js_interop';
 
+import 'gateway_failure.dart';
+
+export 'gateway_failure.dart';
+
 @JS('fetch')
 external JSPromise<_Response> _fetch(JSString input, _Request options);
 
@@ -26,21 +30,6 @@ extension type _Request._(JSObject _) implements JSObject {
 extension type _Response(JSObject _) implements JSObject {
   external int get status;
   external JSPromise<JSString> text();
-}
-
-final class GatewayFailure implements Exception {
-  const GatewayFailure(this.status, this.code,
-      {this.noRowsCommitted = false,
-      this.availableSlots,
-      this.noteId,
-      this.version});
-  final int status;
-  final String? code;
-  final bool noRowsCommitted;
-  final int? availableSlots;
-  final String? noteId;
-  final int? version;
-  bool get invalidSession => status == 401 || code == 'owner_mismatch';
 }
 
 typedef PushReceipt = ({int status, Map<String, dynamic> data});
@@ -146,17 +135,7 @@ class GatewayClient {
             status == 502 &&
             data?['error'] == 'note_sync_failed' &&
             data?['results'] is List)) {
-      final code = data?['error'];
-      final slots = data?['availableSlots'];
-      final noteId = data?['noteId'];
-      final version = data?['version'];
-      throw GatewayFailure(status, code is String ? code : null,
-          noRowsCommitted: status == 409 &&
-              code == 'note_limit_reached' &&
-              data?['noRowsCommitted'] == true,
-          availableSlots: slots is int && slots >= 0 ? slots : null,
-          noteId: noteId is String ? noteId : null,
-          version: version is int ? version : null);
+      throw GatewayFailure.fromResponse(status, data);
     }
     if (data == null) throw const FormatException('Invalid API response');
     return (status: status, data: data);

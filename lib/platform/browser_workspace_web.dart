@@ -6,6 +6,7 @@ import '../api/gateway_client.dart';
 import '../database/note.dart' show NoteKind, newId;
 import '../database/profile_store.dart';
 import 'browser_record_boundary.dart';
+import 'sync_feedback.dart';
 
 Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
       title: 'Atomic Notes',
@@ -30,6 +31,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   ProfileSnapshot? _profile;
   String? _owner;
   String? _status;
+  int? _availableSlots;
   bool _busy = false;
   bool _conflict = false;
   ValueNotifier<bool>? _editorAccess;
@@ -59,6 +61,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _store = null;
     _profile = null;
     _owner = null;
+    _availableSlots = null;
     _conflict = false;
     _editorAccess?.value = false;
   }
@@ -91,6 +94,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     setState(() {
       _busy = true;
       _status = null;
+      _availableSlots = null;
     });
     try {
       await action();
@@ -99,16 +103,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
         _closeProfile();
         _status = 'Your session changed. Sign in to access your saved notes.';
       } else {
-        _status = switch (error.code) {
-          'note_limit_reached' =>
-            'The account is at its note limit. Local edits are saved.',
-          'insufficient_energy' when error.status == 409 =>
-            'Not enough energy to sync. Your changes are saved in this browser. Try again when you have more energy.',
-          'sync_cooldown' =>
-            'Sync is temporarily on cooldown. Local edits are saved.',
-          _ =>
-            'The server could not complete the request. Local edits are kept.',
-        };
+        _status =
+            'The server could not complete the request. Local edits are kept.';
       }
     } on BrowserRecordException {
       _status =
@@ -121,22 +117,45 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _sync({bool keepBoth = false}) async {
+  Future<void> _sync({bool keepBoth = false, int? availableSlots}) async {
     final store = _store!;
-    final outcome = await BrowserSync(_gateway, store).run(keepBoth: keepBoth);
+    final SyncResult outcome;
+    try {
+      outcome = await BrowserSync(_gateway, store)
+          .run(keepBoth: keepBoth, availableSlots: availableSlots);
+    } on GatewayFailure catch (error) {
+      if (error.invalidSession) rethrow;
+      // A pull may already have changed or protected notes before a refusal.
+      final current = await store.read();
+      if (!mounted || !identical(store, _store)) return;
+      _profile = current;
+      _conflict = false;
+      _status = syncFailureMessage(error);
+      if (error.noRowsCommitted && current.push == null) {
+        final slots = error.availableSlots;
+        if (slots != null &&
+            current.notes.values.any((note) =>
+                note.dirty &&
+                !note.locked &&
+                (note.serverVersion > 0 || slots > 0))) {
+          _availableSlots = slots;
+        }
+      }
+      return;
+    }
     if (!mounted) return;
     _profile = await store.read();
     _conflict = outcome == SyncResult.conflict;
     _status = switch (outcome) {
       SyncResult.current => 'Notes are up to date.',
       SyncResult.morePending =>
-        'Some changes are pending. Sync can continue after any server cooldown.',
+        'Some changes are still saved in this browser. Select Sync again to continue.',
       SyncResult.conflict =>
         'A note changed on another device. Keep both versions to save your local edit as a separate note.',
       SyncResult.rejected =>
         'The server declined some notes. Local edits are still saved.',
       SyncResult.atLimit =>
-        'The account is at its note limit. New drafts are saved in this browser.',
+        'Changes outside this batch are still saved in this browser. Sync again when space is available.',
       SyncResult.lockedPending =>
         'Some pending changes belong to locked notes. Unlock them in the mobile app and sync again.',
     };
@@ -194,8 +213,10 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _editorOwner = null;
     access.dispose();
     if (mounted && updated != null) {
-      setState(
-          () => _status = 'Saved in this browser. Sync to send the change.');
+      setState(() {
+        _availableSlots = null;
+        _status = 'Saved in this browser. Sync to send the change.';
+      });
     }
   }
 
@@ -244,6 +265,15 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Semantics(liveRegion: true, child: Text(message)),
+                ),
+              if (_availableSlots case final slots?)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _run(() => _sync(availableSlots: slots)),
+                  child: Text(slots == 0
+                      ? 'Sync existing notes only'
+                      : 'Sync what fits'),
                 ),
               if (signedIn && _conflict)
                 TextButton(
