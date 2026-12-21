@@ -403,6 +403,7 @@ void main() {
           ..._reward,
           'id': newId(),
           'title': 'Another gift',
+          'coins': 7,
           'ends_at': '2027-01-11T19:30:00.000Z',
         },
       ],
