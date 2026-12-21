@@ -45,7 +45,7 @@ jobs:
           python3 tool/run_browser_preimage_proof.py
           flutter test --no-pub --platform chrome test/browser_profile_store_test.dart test/browser_outbox_test.dart test/browser_cloud_sync_test.dart
           python3 tool/run_profile_reload.py
-          flutter test --no-pub --platform chrome test/sync_envelope_test.dart test/important_projection_test.dart test/web/browser_startup_test.dart test/web/workspace_flow_test.dart
+          flutter test --no-pub --platform chrome test/sync_envelope_test.dart test/important_projection_test.dart test/web/browser_startup_test.dart test/web/workspace_flow_test.dart test/web/browser_rewards_test.dart
       - name: Compile guarded release preview
         run: |
           flutter build web --release --no-pub

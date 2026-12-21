@@ -5,6 +5,10 @@ import 'gateway_failure.dart';
 
 export 'gateway_failure.dart';
 
+part 'browser_rewards.dart';
+
+final _ownerId = RegExp(r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$');
+
 @JS('fetch')
 external JSPromise<_Response> _fetch(JSString input, _Request options);
 
@@ -40,10 +44,7 @@ class GatewayClient {
     try {
       final result = await _get('session');
       final owner = result['ownerId'];
-      if (owner is! String ||
-          !RegExp(
-            r'^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$',
-          ).hasMatch(owner)) {
+      if (owner is! String || !_ownerId.hasMatch(owner)) {
         throw const FormatException('Invalid owner');
       }
       return owner;

@@ -32,6 +32,14 @@
     {
       "source": "/api/browser/notes/push",
       "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/notes/push"
+    },
+    {
+      "source": "/api/browser/rewards",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/rewards"
+    },
+    {
+      "source": "/api/browser/rewards/claim",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/rewards/claim"
     }
   ]
 }
