@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -7,6 +9,34 @@ import '../database/note.dart' show NoteKind, newId;
 import '../database/profile_store.dart';
 import 'browser_record_boundary.dart';
 import 'sync_feedback.dart';
+import 'upload_cooldown.dart';
+
+// Guard only the push boundary. BrowserSync still owns pull, settlement,
+// conflict recovery and replay ordering for every user-initiated action.
+final class _SyncGateway implements GatewayClient {
+  _SyncGateway(this.client, this.cooldown);
+
+  final GatewayClient client;
+  final UploadCooldown cooldown;
+
+  @override
+  Future<PushReceipt> push(String owner, String immutableEnvelope) =>
+      cooldown.send(owner, immutableEnvelope,
+          () => client.push(owner, immutableEnvelope));
+
+  @override
+  Future<Map<String, dynamic>> pull(String owner, int after) =>
+      client.pull(owner, after);
+
+  @override
+  Future<String?> owner() => client.owner();
+
+  @override
+  Future<void> beginLogin() => client.beginLogin();
+
+  @override
+  Future<void> logout(String owner) => client.logout(owner);
+}
 
 Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
       title: 'Atomic Notes',
@@ -29,6 +59,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   GatewayClient get _gateway => widget.gateway;
   ProfileStore? _store;
   ProfileSnapshot? _profile;
+  UploadCooldown? _cooldown;
+  Timer? _noticeExpiry;
   String? _owner;
   String? _status;
   int? _availableSlots;
@@ -52,11 +84,14 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _noticeExpiry?.cancel();
     _store?.close();
     super.dispose();
   }
 
   void _closeProfile() {
+    _noticeExpiry?.cancel();
+    _cooldown = null;
     _store?.close();
     _store = null;
     _profile = null;
@@ -86,6 +121,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _store = opened;
     _profile = await opened.read();
     _owner = owner;
+    _cooldown = UploadCooldown(owner);
     _editorAccess?.value = owner == _editorOwner;
   }
 
@@ -119,10 +155,19 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
 
   Future<void> _sync({bool keepBoth = false, int? availableSlots}) async {
     final store = _store!;
+    final cooldown = _cooldown!;
     final SyncResult outcome;
     try {
-      outcome = await BrowserSync(_gateway, store)
+      outcome = await BrowserSync(_SyncGateway(_gateway, cooldown), store)
           .run(keepBoth: keepBoth, availableSlots: availableSlots);
+    } on UploadPaused {
+      if (!mounted || !identical(store, _store)) return;
+      _refreshNoticeAtExpiry(cooldown);
+      final current = await store.read();
+      if (!mounted || !identical(store, _store)) return;
+      _profile = current;
+      _conflict = false;
+      return;
     } on GatewayFailure catch (error) {
       if (error.invalidSession) rethrow;
       // A pull may already have changed or protected notes before a refusal.
@@ -159,6 +204,21 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       SyncResult.lockedPending =>
         'Some pending changes belong to locked notes. Unlock them in the mobile app and sync again.',
     };
+  }
+
+  // Timers can fire early. Recheck the deadline without dispatching any work.
+  void _refreshNoticeAtExpiry(UploadCooldown cooldown) {
+    _noticeExpiry?.cancel();
+    final deadline = cooldown.retryAt;
+    if (deadline == null) return;
+    _noticeExpiry = Timer(deadline.difference(DateTime.now()), () {
+      if (!mounted || !identical(cooldown, _cooldown)) return;
+      if (cooldown.retryAt == null) {
+        setState(() {});
+      } else {
+        _refreshNoticeAtExpiry(cooldown);
+      }
+    });
   }
 
   Future<void> _edit({ProfileNote? note, NoteKind kind = NoteKind.text}) async {
@@ -215,7 +275,9 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     if (mounted && updated != null) {
       setState(() {
         _availableSlots = null;
-        _status = 'Saved in this browser. Sync to send the change.';
+        _status = _cooldown?.retryAt == null
+            ? 'Saved in this browser. Sync to send the change.'
+            : null;
       });
     }
   }
@@ -261,6 +323,13 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
           child: Column(
             children: [
               if (_busy) const LinearProgressIndicator(),
+              if (_cooldown?.retryAt case final retryAt?)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Semantics(
+                      liveRegion: true,
+                      child: Text(uploadCooldownMessage(retryAt))),
+                ),
               if (_status case final message?)
                 Padding(
                   padding: const EdgeInsets.all(12),
