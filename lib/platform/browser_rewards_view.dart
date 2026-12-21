@@ -22,6 +22,8 @@ class BrowserRewardsView extends StatefulWidget {
 }
 
 class _BrowserRewardsViewState extends State<BrowserRewardsView> {
+  final _entry = TextEditingController();
+  String? _retryCode;
   List<BrowserReward>? _rewards;
   bool _busy = false;
   String? _message;
@@ -33,29 +35,52 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
     _request();
   }
 
-  Future<void> _request([BrowserReward? reward]) async {
+  @override
+  void dispose() {
+    _retryCode = null;
+    _entry.dispose();
+    super.dispose();
+  }
+
+  void _redeem() {
     if (_busy) return;
+    final code = _retryCode ??
+        _entry.text.replaceAll(RegExp(r'[-\s]'), '').toLowerCase();
+    if (!BrowserRewards.isValidCode(code)) {
+      setState(() => _message = 'Enter 32 characters using 0–9 and A–F.');
+      return;
+    }
+    _request(code: code);
+  }
+
+  Future<void> _request({BrowserReward? reward, String? code}) async {
+    if (_busy) return;
+    _entry.clear();
     setState(() {
       _busy = true;
       _message = null;
       _retryId = null;
-      if (reward == null) _rewards = null;
+      _retryCode = null;
+      if (reward == null && code == null) _rewards = null;
     });
     try {
-      if (reward == null) {
+      if (code == null && reward == null) {
         final rewards = await widget.gateway.listRewards(widget.owner);
         if (mounted) _rewards = rewards;
-      } else {
-        final receipt =
-            await widget.gateway.claimReward(widget.owner, reward.id);
-        if (!mounted) return;
-        if (receipt.coins != reward.coins) {
-          throw const FormatException('Unexpected reward amount');
-        }
-        _rewards!.remove(reward);
-        _message = 'Claim confirmed for ${receipt.coins} '
-            '${receipt.coins == 1 ? "coin" : "coins"}.';
+        return;
       }
+      final receipt = code != null
+          ? await widget.gateway.redeemReward(widget.owner, code)
+          : await widget.gateway.claimReward(widget.owner, reward!.id);
+      if (!mounted) return;
+      if (reward != null && receipt.coins != reward.coins) {
+        throw const FormatException('Unexpected reward amount');
+      }
+      _rewards!.removeWhere(
+          (row) => row.id.toLowerCase() == receipt.rewardId.toLowerCase());
+      final action = code == null ? 'Claim' : 'Redemption';
+      _message = '$action confirmed for ${receipt.coins} '
+          '${receipt.coins == 1 ? "coin" : "coins"}.';
     } on GatewayFailure catch (error) {
       if (!mounted) return;
       if (error.invalidSession) {
@@ -63,22 +88,33 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
       } else if (error.status == 403 && error.code == 'operation_denied') {
         _rewards = null;
         _message = 'Rewards are unavailable for this account.';
-      } else if (reward != null &&
-          error.status == 409 &&
-          error.code == 'reward_unavailable') {
-        _rewards!.remove(reward);
-        _message = 'This reward is no longer available.';
+      } else if (code != null &&
+          error.status == 400 &&
+          error.code == 'invalid_request') {
+        _message = 'Check the reward code and try again.';
+      } else if (error.status == 409 && error.code == 'reward_unavailable') {
+        if (reward != null) _rewards!.remove(reward);
+        _message = code == null
+            ? 'This reward is no longer available.'
+            : 'This code is unavailable.';
       } else {
-        _failed(reward);
+        _failed(reward, code);
       }
     } catch (_) {
-      if (mounted) _failed(reward);
+      if (mounted) _failed(reward, code);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  void _failed(BrowserReward? reward) {
+  void _failed(BrowserReward? reward, String? code) {
+    if (code != null) {
+      // Keep only the canonical code for an explicit retry in this view.
+      _retryCode = code;
+      _message =
+          'Could not confirm redemption. Retry the same code to check its receipt.';
+      return;
+    }
     _retryId = reward?.id;
     _message = reward == null
         ? 'Could not load rewards. Refresh to try again.'
@@ -95,7 +131,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
         actions: [
           IconButton(
             tooltip: 'Refresh rewards',
-            onPressed: _busy ? null : () => _request(),
+            onPressed: _busy || _retryCode != null ? null : () => _request(),
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -113,6 +149,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
                   padding: const EdgeInsets.all(12),
                   child: Semantics(liveRegion: true, child: Text(message)),
                 ),
+              if (rewards != null && !_busy) _redemption(),
               if (rewards != null && rewards.isEmpty)
                 const Center(child: Text('No rewards available right now.')),
               for (final reward in rewards ?? const <BrowserReward>[])
@@ -120,6 +157,46 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _redemption() {
+    if (_retryCode != null) {
+      return Wrap(
+        spacing: 8,
+        children: [
+          FilledButton(
+              onPressed: _redeem, child: const Text('Retry redemption')),
+          TextButton(
+            onPressed: () => setState(() {
+              _retryCode = null;
+              _message = null;
+            }),
+            child: const Text('Discard code'),
+          ),
+        ],
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _entry,
+              obscureText: true,
+              autofillHints: null,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              decoration: const InputDecoration(labelText: 'Reward code'),
+              onSubmitted: (_) => _redeem(),
+            ),
+          ),
+          const SizedBox(width: 12),
+          FilledButton(onPressed: _redeem, child: const Text('Redeem')),
+        ],
       ),
     );
   }
@@ -139,7 +216,9 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
             Text('Ends $deadline UTC'),
             const SizedBox(height: 8),
             FilledButton(
-              onPressed: _busy ? null : () => _request(reward),
+              onPressed: _busy || _retryCode != null
+                  ? null
+                  : () => _request(reward: reward),
               child: Text(_retryId == reward.id ? 'Retry claim' : 'Claim'),
             ),
           ],
