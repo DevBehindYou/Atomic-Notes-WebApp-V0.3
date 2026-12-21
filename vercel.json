@@ -40,6 +40,10 @@
     {
       "source": "/api/browser/rewards/claim",
       "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/rewards/claim"
+    },
+    {
+      "source": "/api/browser/rewards/redeem",
+      "destination": "https://atomic-notes-webapp-server-staging.vercel.app/api/browser/rewards/redeem"
     }
   ]
 }

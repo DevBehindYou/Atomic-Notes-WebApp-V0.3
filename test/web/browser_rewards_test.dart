@@ -35,6 +35,8 @@ extension type _Options(JSObject _) implements JSObject {
 }
 
 const _id = '51111111-1111-4111-8111-111111111111';
+const _code = '0123456789abcdef0123456789abcdef';
+const _formatted = ' 01234567-89ABCDEF 01234567-89abcdef ';
 const _time = '2027-01-10T19:30:00.000Z';
 const _reward = {
   'id': _id,
@@ -90,17 +92,37 @@ Future<void> _open(WidgetTester tester, _Session session) async {
   await tester.pump();
 }
 
+Future<void> _freezeNote(_Session session, BrowserOwnerContext context) async {
+  final store = await ProfileStore.open(context);
+  try {
+    await store.commit(await store.read(), [
+      ProfileNote(
+          id: newId(),
+          title: 'Pending',
+          dirty: true,
+          createdAt: _time,
+          updatedAt: _time),
+    ]);
+    await expectLater(
+        BrowserSync(session, store).run(), throwsA(isA<GatewayFailure>()));
+  } finally {
+    store.close();
+  }
+}
+
 void main() {
   late _Session session;
   late List<({String url, _Options options})> calls;
   late Object result;
   late int status;
+  late bool loseResponse;
   Completer<void>? hold;
 
   setUp(() {
     session = _Session();
     calls = [];
     status = 200;
+    loseResponse = false;
     result = _list;
     hold = null;
     final original = _fetch;
@@ -111,6 +133,7 @@ void main() {
           jsonEncode(result).toJS, {'status': status}.jsify()! as JSObject);
       return Future<_Response>.value(response).then((value) async {
         if (hold != null) await hold!.future;
+        if (loseResponse) throw StateError('Response lost');
         return value;
       }).toJS;
     }).toJS;
@@ -197,28 +220,182 @@ void main() {
     }
   });
 
+  test('redemption accepts only canonical codes and complete UTC receipts',
+      () async {
+    final owner = session.active!;
+    await expectLater(
+        session.redeemReward('$owner&owner=x', _code), throwsFormatException);
+    for (final code in [
+      '',
+      'a' * 31,
+      'a' * 33,
+      _formatted,
+      _code.toUpperCase(),
+      '$_code\n',
+      _code.replaceFirst('0', '０'),
+      'g' * 32,
+    ]) {
+      await expectLater(
+          session.redeemReward(owner, code), throwsFormatException);
+    }
+    expect(calls, isEmpty);
+    for (final bad in [
+      {'reward_id': _id.replaceFirst('-4', '-3')},
+      {'receipt_id': null},
+      {'coins': 0},
+      {'coins': 101},
+      {'coins': 1.5},
+      {'claimed_at': '2027-02-31T19:30:00Z'},
+      {'claimed_at': '2027-01-10T19:30:00+01:00'},
+      {'code': _code},
+    ]) {
+      result = {..._receipt, ...bad};
+      await expectLater(
+          session.redeemReward(owner, _code), throwsFormatException);
+    }
+    result = {..._receipt, 'coins': 100};
+    final first = await session.redeemReward(owner, _code);
+    expect(first.rewardId, _id);
+    expect(first.coins, 100);
+    expect(await session.redeemReward(owner, _code), first);
+    status = 502;
+    result = {'error': _code, 'noteId': _code};
+    await expectLater(
+        session.redeemReward(owner, _code),
+        throwsA(isA<GatewayFailure>()
+            .having((e) => e.code, 'code', isNull)
+            .having((e) => e.noteId, 'noteId', isNull)));
+  });
+
+  testWidgets(
+      'lost redemption retries only the same POST, leaving storage and edits intact',
+      (tester) async {
+    final owner = session.active!;
+    final context = BrowserOwnerContext(owner: owner, epoch: 1);
+    late BrowserRecordBoundary raw;
+    late Map<String, String> before;
+    await tester.runAsync(() async {
+      await _freezeNote(session, context);
+      raw = await BrowserRecordBoundary.open(ProfileStore.databaseName(owner));
+      before = await raw.readSnapshot();
+    });
+    addTearDown(raw.close);
+    result = {'rewards': []};
+    await _open(tester, session);
+    final field = find.byType(TextField);
+    await _wait(tester, field);
+    final input = tester.widget<TextField>(field);
+    expect(input.obscureText, isTrue);
+    expect(input.autofillHints, isNull);
+    expect(input.autocorrect, isFalse);
+    expect(input.enableSuggestions, isFalse);
+    expect(input.enableIMEPersonalizedLearning, isFalse);
+    await tester.enterText(field, _code.replaceFirst('0', '０'));
+    await tester.tap(find.text('Redeem'));
+    await tester.pump();
+    expect(find.textContaining('Enter 32'), findsOneWidget);
+    expect(calls.single.options.method, 'GET');
+    await tester.enterText(field, _formatted);
+    result = {..._receipt, 'coins': 1};
+    loseResponse = true;
+    hold = Completer<void>();
+    await tester.tap(find.text('Redeem'));
+    await tester.pump();
+    expect(input.controller!.text, isEmpty);
+    expect(calls, hasLength(2));
+    hold!.complete();
+    await _wait(tester, find.text('Retry redemption'));
+    expect(find.textContaining('confirmed for'), findsNothing);
+    expect(find.textContaining(_code), findsNothing);
+    await tester.runAsync(() async => expect(await raw.readSnapshot(), before));
+    loseResponse = false;
+    await tester.tap(find.text('Retry redemption'));
+    await _wait(tester, find.text('Redemption confirmed for 1 coin.'));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(calls, hasLength(3));
+    for (final call in calls.skip(1)) {
+      expect(call.url, '/api/browser/rewards/redeem?owner=$owner');
+      final options = call.options;
+      expect(options.method, 'POST');
+      expect(options.credentials, 'same-origin');
+      expect(options.mode, 'same-origin');
+      expect(options.redirect, 'error');
+      expect(options.cache, 'no-store');
+      expect(options.headers.dartify(), {
+        'Accept': 'application/json',
+        'X-Atomic-Client': 'web',
+        'Content-Type': 'application/json',
+      });
+      expect(options.body, '{"code":"$_code"}');
+    }
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Changes pending'), findsOneWidget);
+    expect(session.pushes, hasLength(1));
+    await tester.runAsync(() async => expect(await raw.readSnapshot(), before));
+  });
+
+  testWidgets('redemption errors clear input and never fall back to claim',
+      (tester) async {
+    await _open(tester, session);
+    final field = find.byType(TextField);
+    await _wait(tester, field);
+    for (final (http, error, message) in [
+      (400, 'invalid_request', 'Check the reward code and try again.'),
+      (409, 'reward_unavailable', 'This code is unavailable.'),
+      (403, 'operation_denied', 'Rewards are unavailable for this account.'),
+    ]) {
+      status = http;
+      result = {'error': error, 'message': _code};
+      await tester.enterText(field, _code);
+      await tester.tap(find.text('Redeem'));
+      await _wait(tester, find.text(message));
+      expect(find.textContaining(_code), findsNothing);
+      expect(find.textContaining('confirmed for'), findsNothing);
+      expect(find.text('Retry redemption'), findsNothing);
+      if (http != 403) {
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        expect(find.text('Welcome gift'), findsOneWidget);
+      }
+    }
+    expect(field, findsNothing);
+    expect(calls, hasLength(4));
+    expect(calls.skip(1).map((call) => Uri.parse(call.url).path),
+        everyElement('/api/browser/rewards/redeem'));
+    expect(session.pushes, isEmpty);
+  });
+
+  for (final (http, error) in [
+    (401, 'invalid_token'),
+    (403, 'owner_mismatch')
+  ]) {
+    testWidgets('redemption closes the profile on $error', (tester) async {
+      await _open(tester, session);
+      final field = find.byType(TextField);
+      await _wait(tester, field);
+      status = http;
+      result = {'error': error};
+      hold = Completer<void>();
+      await tester.enterText(field, _code);
+      await tester.tap(find.text('Redeem'));
+      await tester.pump();
+      await tester.tap(find.text('Claim'));
+      expect(calls, hasLength(2));
+      hold!.complete();
+      await _wait(tester, find.text('Sign in with Google'));
+      expect(field, findsNothing);
+      expect(find.text('Welcome gift'), findsNothing);
+      expect(find.text('Retry redemption'), findsNothing);
+      expect(session.pushes, isEmpty);
+    });
+  }
+
   testWidgets(
       'manual claim retries the same ID and leaves a frozen note untouched',
       (tester) async {
     final owner = session.active!;
     final context = BrowserOwnerContext(owner: owner, epoch: 1);
-    await tester.runAsync(() async {
-      final store = await ProfileStore.open(context);
-      try {
-        await store.commit(await store.read(), [
-          ProfileNote(
-              id: newId(),
-              title: 'Pending',
-              dirty: true,
-              createdAt: _time,
-              updatedAt: _time),
-        ]);
-        await expectLater(
-            BrowserSync(session, store).run(), throwsA(isA<GatewayFailure>()));
-      } finally {
-        store.close();
-      }
-    });
+    await tester.runAsync(() => _freezeNote(session, context));
     await _open(tester, session);
     await _wait(tester, find.text('Welcome gift'));
     expect(calls.single.options.method, 'GET');
