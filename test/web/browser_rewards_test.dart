@@ -396,19 +396,41 @@ void main() {
     final owner = session.active!;
     final context = BrowserOwnerContext(owner: owner, epoch: 1);
     await tester.runAsync(() => _freezeNote(session, context));
+    result = {
+      'rewards': [
+        _reward,
+        {
+          ..._reward,
+          'id': newId(),
+          'title': 'Another gift',
+          'ends_at': '2027-01-11T19:30:00.000Z',
+        },
+      ],
+    };
     await _open(tester, session);
     await _wait(tester, find.text('Welcome gift'));
     expect(calls.single.options.method, 'GET');
     expect(find.text('Welcome · 5 coins'), findsOneWidget);
     expect(find.text('Ends 2027-01-10 19:30:00 UTC'), findsOneWidget);
     result = {..._receipt, 'coins': 10};
-    await tester.tap(find.text('Claim'));
+    await tester.tap(find.text('Claim').first);
     await _wait(tester, find.text('Retry claim'));
+    expect(
+        tester.widget<IconButton>(find.byTooltip('Refresh rewards')).onPressed,
+        isNull);
+    expect(find.byType(TextField), findsNothing);
+    expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Claim'))
+            .onPressed,
+        isNull);
     expect(calls, hasLength(2));
     result = _receipt;
     await tester.tap(find.text('Retry claim'));
     await _wait(tester, find.text('Claim confirmed for 5 coins.'));
-    expect(find.text('Claim'), findsNothing);
+    expect(find.text('Welcome gift'), findsNothing);
+    expect(find.text('Claim'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
     expect(calls, hasLength(3));
     expect(calls[1].options.body, calls[2].options.body);
     await tester.tap(find.byType(BackButton));
@@ -423,6 +445,25 @@ void main() {
         store.close();
       }
     });
+  });
+
+  testWidgets('ending an uncertain claim retry restores manual refresh',
+      (tester) async {
+    await _open(tester, session);
+    await _wait(tester, find.text('Claim'));
+    loseResponse = true;
+    await tester.tap(find.text('Claim'));
+    await _wait(tester, find.text('Stop retrying'));
+    loseResponse = false;
+    result = {'rewards': []};
+    await tester.tap(find.text('Stop retrying'));
+    await tester.pump();
+    expect(calls, hasLength(2));
+    await tester.tap(find.byTooltip('Refresh rewards'));
+    await _wait(tester, find.text('No rewards available right now.'));
+    expect(calls, hasLength(3));
+    expect(calls.last.options.method, 'GET');
+    expect(find.textContaining('confirmed for'), findsNothing);
   });
 
   testWidgets(

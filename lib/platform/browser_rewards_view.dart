@@ -29,6 +29,8 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
   String? _message;
   String? _retryId;
 
+  bool get _retryPending => _retryId != null || _retryCode != null;
+
   @override
   void initState() {
     super.initState();
@@ -43,7 +45,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
   }
 
   void _redeem() {
-    if (_busy) return;
+    if (_busy || _retryId != null) return;
     final code = _retryCode ??
         _entry.text.replaceAll(RegExp(r'[-\s]'), '').toLowerCase();
     if (!BrowserRewards.isValidCode(code)) {
@@ -54,7 +56,12 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
   }
 
   Future<void> _request({BrowserReward? reward, String? code}) async {
-    if (_busy) return;
+    // Keep an unresolved receipt retrievable by replaying the original action.
+    if (_busy ||
+        (_retryId != null && reward?.id != _retryId) ||
+        (_retryCode != null && code != _retryCode)) {
+      return;
+    }
     _entry.clear();
     setState(() {
       _busy = true;
@@ -131,7 +138,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
         actions: [
           IconButton(
             tooltip: 'Refresh rewards',
-            onPressed: _busy || _retryCode != null ? null : () => _request(),
+            onPressed: _busy || _retryPending ? null : () => _request(),
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -149,7 +156,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
                   padding: const EdgeInsets.all(12),
                   child: Semantics(liveRegion: true, child: Text(message)),
                 ),
-              if (rewards != null && !_busy) _redemption(),
+              if (rewards != null && !_busy && _retryId == null) _redemption(),
               if (rewards != null && rewards.isEmpty)
                 const Center(child: Text('No rewards available right now.')),
               for (final reward in rewards ?? const <BrowserReward>[])
@@ -204,6 +211,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
   Widget _card(BrowserReward reward) {
     final deadline = reward.endsAt.substring(0, 19).replaceFirst('T', ' ');
     final kind = reward.kind.name;
+    final retrying = _retryId == reward.id;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -215,11 +223,24 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView> {
                 '${reward.coins} ${reward.coins == 1 ? "coin" : "coins"}'),
             Text('Ends $deadline UTC'),
             const SizedBox(height: 8),
-            FilledButton(
-              onPressed: _busy || _retryCode != null
-                  ? null
-                  : () => _request(reward: reward),
-              child: Text(_retryId == reward.id ? 'Retry claim' : 'Claim'),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: _busy || (_retryPending && !retrying)
+                      ? null
+                      : () => _request(reward: reward),
+                  child: Text(retrying ? 'Retry claim' : 'Claim'),
+                ),
+                if (retrying)
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _retryId = null;
+                      _message = 'Claim outcome unknown. Refresh to check rewards.';
+                    }),
+                    child: const Text('Stop retrying'),
+                  ),
+              ],
             ),
           ],
         ),
