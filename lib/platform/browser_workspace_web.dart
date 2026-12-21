@@ -8,6 +8,7 @@ import '../api/gateway_client.dart';
 import '../database/note.dart' show NoteKind, newId;
 import '../database/profile_store.dart';
 import 'browser_record_boundary.dart';
+import 'browser_rewards_view.dart';
 import 'sync_feedback.dart';
 import 'upload_cooldown.dart';
 
@@ -66,6 +67,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   int? _availableSlots;
   bool _busy = false;
   bool _conflict = false;
+  bool _showRewards = false;
   ValueNotifier<bool>? _editorAccess;
   String? _editorOwner;
 
@@ -90,6 +92,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   }
 
   void _closeProfile() {
+    _showRewards = false;
     _noticeExpiry?.cancel();
     _cooldown = null;
     _store?.close();
@@ -102,6 +105,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   }
 
   Future<void> _checkSession() async {
+    // Discard transient rewards and pending UI callbacks on session recheck.
+    _showRewards = false;
     _editorAccess?.value = false;
     final owner = await _gateway.owner();
     if (!mounted) return;
@@ -290,6 +295,18 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
         return b.updatedAt.compareTo(a.updatedAt);
       });
     final signedIn = _owner != null && notes != null;
+    if (signedIn && _showRewards) {
+      return BrowserRewardsView(
+        key: ValueKey(_owner),
+        gateway: _gateway,
+        owner: _owner!,
+        onBack: () => setState(() => _showRewards = false),
+        onSessionChanged: () => setState(() {
+          _closeProfile();
+          _status = 'Your session changed. Sign in to access your saved notes.';
+        }),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Atomic Notes'), actions: [
         if (signedIn) ...[
@@ -307,6 +324,11 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
               icon: const Icon(Icons.account_circle_outlined),
             ),
             menuChildren: [
+              MenuItemButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _showRewards = true),
+                  child: const Text('Rewards')),
               MenuItemButton(
                   onPressed: () => _run(() async {
                         await _gateway.logout(_owner!);
