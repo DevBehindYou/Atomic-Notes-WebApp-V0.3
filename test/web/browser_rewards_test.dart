@@ -422,11 +422,14 @@ void main() {
         of: find.text('Welcome gift'), matching: find.byType(Card));
     final otherCard = find.ancestor(
         of: find.text('Another gift'), matching: find.byType(Card));
-    await tester.tap(
-        find.descendant(of: firstCard, matching: find.text('Claim')));
+    await tester
+        .tap(find.descendant(of: firstCard, matching: find.text('Claim')));
     await _wait(tester, find.text('Retry claim'));
     expect(
-        tester.widget<IconButton>(find.byTooltip('Refresh rewards')).onPressed,
+        tester
+            .widget<IconButton>(find.byWidgetPredicate((widget) =>
+                widget is IconButton && widget.tooltip == 'Refresh rewards'))
+            .onPressed,
         isNull);
     expect(find.text('Reward code'), findsNothing);
     expect(
