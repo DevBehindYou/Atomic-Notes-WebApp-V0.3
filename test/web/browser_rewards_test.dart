@@ -393,6 +393,10 @@ void main() {
   testWidgets(
       'manual claim retries the same ID and leaves a frozen note untouched',
       (tester) async {
+    // The ListView creates card controls lazily. Keep both reward cards and
+    // the redemption form in the viewport while the confirmation banner grows.
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final owner = session.active!;
     final context = BrowserOwnerContext(owner: owner, epoch: 1);
     await tester.runAsync(() => _freezeNote(session, context));
@@ -414,15 +418,22 @@ void main() {
     expect(find.text('Welcome · 5 coins'), findsOneWidget);
     expect(find.text('Ends 2027-01-10 19:30:00 UTC'), findsOneWidget);
     result = {..._receipt, 'coins': 10};
-    await tester.tap(find.text('Claim').first);
+    final firstCard = find.ancestor(
+        of: find.text('Welcome gift'), matching: find.byType(Card));
+    final otherCard = find.ancestor(
+        of: find.text('Another gift'), matching: find.byType(Card));
+    await tester.tap(
+        find.descendant(of: firstCard, matching: find.text('Claim')));
     await _wait(tester, find.text('Retry claim'));
     expect(
         tester.widget<IconButton>(find.byTooltip('Refresh rewards')).onPressed,
         isNull);
-    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Reward code'), findsNothing);
     expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Claim'))
+            .widget<FilledButton>(find.descendant(
+                of: otherCard,
+                matching: find.widgetWithText(FilledButton, 'Claim')))
             .onPressed,
         isNull);
     expect(calls, hasLength(2));
@@ -431,7 +442,7 @@ void main() {
     await _wait(tester, find.text('Claim confirmed for 5 coins.'));
     expect(find.text('Welcome gift'), findsNothing);
     expect(find.text('Claim'), findsOneWidget);
-    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Reward code'), findsOneWidget);
     expect(calls, hasLength(3));
     expect(calls[1].options.body, calls[2].options.body);
     await tester.tap(find.byType(BackButton));
