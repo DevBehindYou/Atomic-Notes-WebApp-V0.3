@@ -35,20 +35,26 @@
     {
       "path": "lib/platform/browser_record_boundary.dart",
       "sourceSha256": "6b0ace3a5bfd7522090ef2ae09876197f8d0cef27c56ddee4e53a6ff03e289f0",
-      "importedSha256": "6b0ace3a5bfd7522090ef2ae09876197f8d0cef27c56ddee4e53a6ff03e289f0",
-      "changes": []
+      "importedSha256": "fafabfcb3637a83d6a8521d311234555867024c692dc3d81bf863973317cdd7e",
+      "changes": [
+        "C33 adds leaseHeld/leaseLost failure codes and omits BrowserOwnerFence.leaseKey alongside contextKey in guarded readSnapshot (raw readSnapshot unchanged)."
+      ]
     },
     {
       "path": "lib/platform/browser_owner_fence.dart",
       "sourceSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
-      "importedSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
-      "changes": []
+      "importedSha256": "355989e2994cc06be130c07836c36ef78a087dab4d58ad2e9624520c58dcf0b4",
+      "changes": [
+        "C33 adds reserved @atomic/lease/v1 SyncLeaseToken codec and atomic acquire/renew/verify/release lease transactions preserving monotonic term."
+      ]
     },
     {
       "path": "lib/platform/browser_record_preimages.dart",
       "sourceSha256": "13c79335a16754f2563cfd18329543c19630ba5f079dd0dfb72c96cc26ef0d6a",
-      "importedSha256": "13c79335a16754f2563cfd18329543c19630ba5f079dd0dfb72c96cc26ef0d6a",
-      "changes": []
+      "importedSha256": "ddabfbd7f7d0b13aa30fee67343b383b2c36e2cace2f90ee3904c865f744e781",
+      "changes": [
+        "C33 adds optional expectedLease/leaseNowMs check verified inside the same native IndexedDB readwrite transaction as compareAndCommit."
+      ]
     },
     {
       "path": "lib/theme/app_theme.dart",
