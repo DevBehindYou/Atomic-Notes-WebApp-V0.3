@@ -166,6 +166,7 @@ final class BrowserTabLease {
     _LockManager locks,
     Future<T> Function(SyncLeaseSession session) action,
   ) async {
+    final callerZone = Zone.current;
     final completer = Completer<T>();
     final name = lockNameForOwner(store.context.owner);
     JSPromise<JSAny?>? lockPromise;
@@ -183,7 +184,10 @@ final class BrowserTabLease {
           }
           // Returning a JSPromise keeps the exclusive Web Lock alive until
           // action + durable lease release both finish (or tab crashes/closes).
-          return _withDurableLease(true, action).then<JSAny?>(
+          // Run inside callerZone so Dart zones (and test expectations) stay intact.
+          return callerZone
+              .run(() => _withDurableLease(true, action))
+              .then<JSAny?>(
             (value) {
               if (!completer.isCompleted) completer.complete(value);
               return null;

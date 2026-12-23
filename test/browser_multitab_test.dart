@@ -380,7 +380,7 @@ void main() {
       nextStore.verifySyncLease(
           token: t1, nowMs: DateTime.now().millisecondsSinceEpoch),
       throwsA(isA<BrowserRecordException>()
-          .having((e) => e.code, 'code', BrowserRecordFailure.leaseLost)),
+          .having((e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
     );
   });
 }
