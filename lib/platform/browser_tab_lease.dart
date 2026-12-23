@@ -184,19 +184,22 @@ final class BrowserTabLease {
           }
           // Returning a JSPromise keeps the exclusive Web Lock alive until
           // action + durable lease release both finish (or tab crashes/closes).
-          // Run inside callerZone so Dart zones (and test expectations) stay intact.
+          // Attach .then inside callerZone: Dart never forwards errors across
+          // a Zone boundary into a listener registered in Zone.root.
           return callerZone
-              .run(() => _withDurableLease(true, action))
-              .then<JSAny?>(
-            (value) {
-              if (!completer.isCompleted) completer.complete(value);
-              return null;
-            },
-            onError: (Object error, StackTrace stack) {
-              if (!completer.isCompleted) completer.completeError(error, stack);
-              return null;
-            },
-          ).toJS;
+              .run(() => _withDurableLease(true, action).then<JSAny?>(
+                    (value) {
+                      if (!completer.isCompleted) completer.complete(value);
+                      return null;
+                    },
+                    onError: (Object error, StackTrace stack) {
+                      if (!completer.isCompleted) {
+                        completer.completeError(error, stack);
+                      }
+                      return null;
+                    },
+                  ))
+              .toJS;
         }).toJS,
       );
     } catch (_) {
