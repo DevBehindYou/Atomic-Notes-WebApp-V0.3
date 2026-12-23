@@ -1,0 +1,66 @@
+{
+  "format": "atomic-notes-archive",
+  "version": 1,
+  "requires": [],
+  "createdAt": "2026-11-07T00:00:00.000Z",
+  "vault": {
+    "encVersion": 1,
+    "kdf": {
+      "memory": 65536,
+      "iterations": 3,
+      "parallelism": 1
+    }
+  },
+  "entries": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "path": "notes/11111111-1111-4111-8111-111111111111.json",
+      "kind": "text",
+      "deleted": false,
+      "sealed": false,
+      "bytes": 232,
+      "sha256": "3f707371888274ec7052253e3819b05dc83b29d8c330f290a705d216ce3347cf",
+      "updatedAt": "2026-11-02T18:05:07.123Z"
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "path": "notes/22222222-2222-4222-8222-222222222222.json",
+      "kind": "todo",
+      "deleted": false,
+      "sealed": false,
+      "bytes": 304,
+      "sha256": "586faed2ae8bdec659a0d633afec3773aa7b01c8fedcc71e3d75c8ff21d1e0e3",
+      "updatedAt": "2026-11-02T18:05:07.123456Z"
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "path": "notes/33333333-3333-4333-8333-333333333333.json",
+      "kind": "text",
+      "deleted": false,
+      "sealed": false,
+      "bytes": 1010,
+      "sha256": "4bf296a3e1bbc000e7f7f038839d89ebe5aefe09c41cbb8159041f0bf2425db3",
+      "updatedAt": "2026-11-02T18:05:07.123Z"
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "path": "notes/44444444-4444-4444-8444-444444444444.json",
+      "kind": "text",
+      "deleted": false,
+      "sealed": false,
+      "bytes": 357,
+      "sha256": "de206875814f2ceaf8e75a391dbd86e6bbef05b47aa9ceee760316a49ccd6517",
+      "updatedAt": "2026-11-02T18:05:07.123Z"
+    },
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "path": "notes/55555555-5555-4555-8555-555555555555.json",
+      "kind": "text",
+      "deleted": true,
+      "sealed": false,
+      "bytes": 243,
+      "sha256": "6fdedab047d7a1f1e80cc1d1e651ea6b25087a85a3aef7981bee01aacb793bdb",
+      "updatedAt": "2026-11-02T18:05:07.123Z"
+    }
+  ]
+}

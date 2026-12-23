@@ -1,0 +1,66 @@
+# Browser Backup, Export, Validation, and Restore (C34)
+
+Status: **Implemented in isolated `lib/recovery/` modules** on `antigravity/c34-browser-backup` (base `fe8113787a9fb9de22e0febb1c91867a27bbb71d`). Not wired to UI startup or `lib/platform/browser_workspace_web.dart` yet. `.github/workflows/browser-foundations.yml` wiring is **serialized behind C33** and intentionally untouched here.
+
+## Scope and files
+
+- `lib/recovery/archive_manifest.dart` — pure-Dart `PortableNote`, `ArchiveVault`, `ArchiveEntry`, `ArchiveManifest`, `ArchivedNote`, `ArchiveNoteCodec`, `parseArchiveUtcTimestamp`.
+- `lib/recovery/export_writer.dart` — pure-Dart `ArchiveContainer`, `ArchiveKey`, `ArchiveSource`, `ExportTarget`, `MemoryExportTarget`, `ExportCancel`, `ExportWriter`, `ArchiveByteSource`, `ArchiveReader`, `archiveBytesSha256`.
+- `lib/recovery/import_validator.dart` — pure-Dart `LocalNotesView`, `ImportIssue`, `ImportPreview`, `ArchiveNoteContentValidator`, `ImportValidator`, `archiveDigest`.
+- `lib/recovery/restore_coordinator.dart` — pure-Dart `ConflictChoice`, `RestorePhase`, `RestoreMarker`, `RestoreStore`, `RestoreRefused`, `RestoreCancelled`, `RestoreResult`, `RestoreCoordinator`.
+- `lib/recovery/browser_backup_adapter.dart` — browser-only `BrowserRestoreStageStore` (isolated IndexedDB `atomic.restore-stage.v1.<base64url(sha256(owner))>`), `ProfileLocalNotesView`, `BrowserBackupAdapter`.
+- `test/fixtures/recovery/` — public synthetic cross-platform fixtures generated independently from the App C11–C12 specification (`mobile_archive_vectors.dart`, `mobile_plain_entry.json`, `mobile_plain_manifest.json`).
+- `test/recovery/` — VM tests (`archive_manifest_test.dart`, `export_writer_test.dart`, `import_validator_test.dart`, `restore_coordinator_test.dart`) and real Chromium IndexedDB tests (`browser_backup_adapter_test.dart`).
+- `tool/browser_backup_probe.dart`, `tool/run_browser_backup_proof.py`, `tool/test_browser_backup_proof.py` — disposable headless Chromium end-to-end proof plus unit tests for the independent Python App C11–C12 verifier.
+
+Zero changes to `lib/database/*`, `lib/api/*`, `lib/platform/*`, `lib/main.dart`, `lib/theme/*`, `pubspec.yaml`, `pubspec.lock`, or `.github/workflows/*`.
+
+## Wire-format parity with App C11–C14 (`48b371c73cf315278e978063df3a581f32e1925d`)
+
+- **Container (`ATNA`)**: magic `[0x41, 0x54, 0x4e, 0x41]`, container version `1`, `modePlain = 0`, `modePassword = 1`.
+- **Password mode (`mode = 1`)**: `kdf = 1` (Argon2id), big-endian `memory u32 = 65536` (KiB), `iterations u32 = 3`, `parallelism u8 = 1`, `salt` (16 bytes). Any other KDF profile is refused (`unsupported_kdf`) before key derivation starts.
+- **Frame authentication**: AES-256-GCM (12-byte nonce, 16-byte MAC) with AAD `SHA-256(header) || uint32be(frameIndex) || uint8(trailerFlag)`.
+- **Manifest**: `format: "atomic-notes-archive"`, `version: 1`, `requires: []`, closed objects (except open `ext`), `entries` at derived `notes/<uuid>.json`, duplicate IDs rejected case-insensitively, limits `4 MiB` manifest / `5000` entries / `1 MiB` entry / `256 MiB` total.
+- **Entry JSON (`ArchiveNoteCodec`)**: exact key order `id, kind, title, body, items[{t,d}], pinned, important, deleted, createdAt, updatedAt[, encV: 1, payload]`. Verified against App's pinned golden entry JSON byte-for-byte. No device sync state (`dirty`, `serverVersion`, `syncedSig`, `remoteProtected`, `writeRetry`) or account identifiers are written.
+- **Trailer**: final frame must be strictly `{"entries": N}`; trailing bytes are rejected (`malformed`).
+- **Timestamps**: `parseArchiveUtcTimestamp` keeps canonical UTC ISO-8601 strings (`YYYY-MM-DDTHH:MM:SS.mmmZ` or `YYYY-MM-DDTHH:MM:SS.mmmuuuZ`) without routing microseconds through JavaScript `Date`, so microsecond precision survives `dart2js` and IndexedDB reload.
+- **Content signature**: `PortableNote.contentSig` matches Web `ProfileNote.contentSig` (`BrowserPush._contentSig`, SHA-256 base64url).
+
+## Failure atomicity and `ProfileStore` constraints
+
+- **Locked preview privacy**: `ImportPreview.locked()` exposes no counts, IDs, issues, or digest and performs zero reads against `LocalNotesView`.
+- **Digest binding**: `RestoreCoordinator` binds restore to the reviewed `archiveDigest` (`SHA-256(headerDigest || manifestBytes)`) on both preflight inspection and staging read.
+- **Owner fencing**: `BrowserBackupAdapter` and `BrowserRestoreStageStore` require `expectedOwner == store.context.owner`. The staging IndexedDB database (`atomic.restore-stage.v1.<sha256(owner)>`) is isolated from `atomic.profile.v1.<sha256(owner)>` and fenced with `BrowserOwnerFence` at epoch 1 so same-owner `resume()` survives a profile epoch bump while cross-owner access is refused.
+- **Pending outbox refusal**: `restore()` and `put()` refuse while `before.push != null` (`RestoreRefused`) so queued outbox edits are never clobbered or interleaved with restore.
+- **Capacity preflight**: Before writing any staging marker, `BrowserBackupAdapter` checks `BrowserRecordBoundary.maxRecords` (`256`) and `BrowserRecordBoundary.maxBytes` (`4 MiB`), including `ProfileStore`'s `410,000`-byte dirty-unlocked sync headroom reserve.
+- **Two-phase durable restore**:
+  - `staging`: writes marker + staged records in the isolated staging DB; `ProfileStore` is untouched. On cancel or restart/reload, `resume()` discards staged records and clears the marker (returns `null`).
+  - `committing`: backs up each previous target record once (preserving full local metadata), commits each note via `ProfileStore.commit()` (`compareAndCommit`), moves marker to `cleanup`, discards staged records, and clears the marker. Backups remain in `atomic.restore-stage.v1.<sha256(owner)>` until explicitly removed via `deleteBackups(operationId)`.
+- **No silent merge**: conflicts require explicit `ConflictChoice.keepDevice` or `ConflictChoice.useArchive`.
+- **Transaction abort safety**: If IndexedDB aborts a `ProfileStore.commit()` transaction, the profile snapshot rolls back atomically while the `committing` marker remains resumable.
+
+## Unsupported formats and known limits
+
+| Area | Behavior | Owning contract |
+| --- | --- | --- |
+| Sealed vault note restore | Refused (`sealed_unsupported`). Sealed rows still export safely with empty plaintext fields and `encV: 1` when `vault` metadata is present. | App C13/C14 (`vault_crypto.dart` binds inner salt to source account ID; no verified source context/rekeying yet). |
+| Future `atomic-notes:rich-document:*` markers (e.g. `v3`) | Refused (`unsupported_format`) without truncation or dropping content. | App `NoteDocument` / C13. |
+| Non-JPEG images, malformed JPEGs, single image `> 60 KiB`, dimensions `> 4096` or pixels `> 4 Mi`, total images `> 180 KB` | Refused (`unsupported_format`). Note: matching App `NoteDocument`, `maxImagesPerNote = 3` is an insertion rule, while `180,000` bytes is the hard decoder/budget cap (so 4 tiny valid JPEGs totaling `<= 180 KB` are preserved). | App `NoteImageContent` / `NoteContentBudget`. |
+| Native `FileExportTarget` / `dart:io` | Excluded; browser recovery uses `ExportTarget` / `MemoryExportTarget` and `ArchiveByteSource.bytes(...)` (zero `dart:io` imports). | Web browser boundary (C34). |
+| Exact `package:characters` grapheme count for tags `> 40` UTF-16 units | Approximated via `_approxGraphemeCount` (handles regional indicators, combining marks, variation selectors, skin tones, and ZWJ sequences) because `pubspec.yaml` does not declare `characters`. Rare edge-case Unicode grapheme break clusters (e.g. complex Indic conjuncts) may differ slightly from App. | `pubspec.yaml` lockfile boundary. |
+| Browser Argon2id runtime cost | Pure-Dart `DartArgon2id` (`65536` KiB / `3` / `1`) works in both VM and browser (`dart2js`) yielding every 500 blocks, but is CPU/memory-heavy on single-threaded browser UI threads; UI wiring should run password derivation visibly with cancellation/progress or inside a Web Worker. | Future UI integration task. |
+| Staging + backup size ceiling | `BrowserRestoreStageStore` shares `BrowserRecordBoundary.maxBytes` (`4 MiB`) per owner DB (`restore/marker/v1`, `restore/stage/<op>`, `restore/backup/<op>`). Note backups persist until pruned. | `lib/platform/browser_record_boundary.dart`. |
+| Existing `remoteProtected` conflict overwritten via `useArchive` | `RestoreCoordinator.restoreRecord` sets `dirty: true, remoteProtected: false, serverVersion: 0, syncedSig: ''` matching App C14; UI integration should warn or disallow overwriting `remoteProtected` notes if policy requires. | `lib/database/profile_store.dart` / `lib/api/browser_sync.dart`. |
+| Timestamp normalization | Non-millisecond UTC inputs such as `...Z`, `...+00:00`, or `....123000Z` normalize to `ProfileNote`-compatible `.mmmZ` / `.mmmuuuZ`. Non-UTC offsets (e.g. `+02:00`) and >6 fractional digits are rejected. | `ProfileNote._validTime` (`lib/database/profile_store.dart`). |
+
+## CI wiring note
+
+`.github/workflows/browser-foundations.yml` is owned by C33 in parallel and was not modified. Once C33 lands, wire:
+- `flutter test --no-pub test/recovery/`
+- `flutter test --no-pub --platform chrome test/recovery/`
+- `python -m unittest tool/test_browser_backup_proof.py`
+- `python tool/run_browser_backup_proof.py`
+
+## Rollback
+
+Because C34 adds only isolated files under `lib/recovery/`, `test/recovery/`, `test/fixtures/recovery/`, `tool/*backup*`, and this doc with zero wiring into `lib/main.dart`, `lib/database/`, `lib/api/`, or `lib/platform/`, rollback is simply reverting the C34 commit or removing these files. No stored `atomic.profile.v1.*` schema migration occurs.
