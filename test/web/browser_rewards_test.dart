@@ -14,6 +14,8 @@ import 'package:atomic_notes_webapp/platform/browser_workspace_web.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'browser_update_policy_cases.dart';
+
 @JS('fetch')
 external JSFunction get _fetch;
 @JS('fetch')
@@ -111,6 +113,11 @@ Future<void> _freezeNote(_Session session, BrowserOwnerContext context) async {
 }
 
 void main() {
+  group('Browser Rewards', _existingRewardsCases);
+  group('CT47 browser update policy', browserUpdatePolicyCases);
+}
+
+void _existingRewardsCases() {
   late _Session session;
   late List<({String url, _Options options})> calls;
   late Object result;
