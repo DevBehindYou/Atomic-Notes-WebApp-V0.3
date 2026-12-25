@@ -43,9 +43,10 @@
     {
       "path": "lib/platform/browser_owner_fence.dart",
       "sourceSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
-      "importedSha256": "355989e2994cc06be130c07836c36ef78a087dab4d58ad2e9624520c58dcf0b4",
+      "importedSha256": "0d59eb6157887f9388c14a37f3a39a8135420d2eecfbd65f443080e8ec97bb03",
       "changes": [
-        "C33 adds reserved @atomic/lease/v1 SyncLeaseToken codec and atomic acquire/renew/verify/release lease transactions preserving monotonic term."
+        "C33 adds reserved @atomic/lease/v1 SyncLeaseToken codec and atomic acquire/renew/verify/release lease transactions preserving monotonic term.",
+        "C33 epoch recovery atomically clears and advances any existing @atomic/lease/v1 row inside BrowserOwnerFence.transition while preserving monotonic term and failing closed on malformed/wrong-epoch rows."
       ]
     },
     {

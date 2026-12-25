@@ -364,23 +364,124 @@ void main() {
     expect(await fence.readSnapshot(owner), isEmpty);
   });
 
-  test('M8 epoch advancement fences old lease token immediately', () async {
-    final owner = BrowserOwnerContext(owner: newId(), epoch: 1);
-    final store = await ProfileStore.open(owner);
-    addTearDown(store.close);
-    final t1 = await store.acquireSyncLease(
-        holder: 'tab-a',
-        nowMs: DateTime.now().millisecondsSinceEpoch,
-        ttlMs: 30000);
-    await store.advanceEpoch();
-    final nextStore = await ProfileStore.open(
-        BrowserOwnerContext(owner: owner.owner, epoch: 2));
-    addTearDown(nextStore.close);
-    await expectLater(
-      nextStore.verifySyncLease(
-          token: t1, nowMs: DateTime.now().millisecondsSinceEpoch),
-      throwsA(isA<BrowserRecordException>()
-          .having((e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
-    );
+  test('M8 epoch advancement fences old lease token and lets new epoch recover',
+      () async {
+    for (final releaseFirst in [false, true]) {
+      final ownerId = newId();
+      final owner = BrowserOwnerContext(owner: ownerId, epoch: 1);
+      final store = await ProfileStore.open(owner);
+      addTearDown(store.close);
+      final unrelatedOwner = BrowserOwnerContext(owner: newId(), epoch: 1);
+      final unrelated = await ProfileStore.open(unrelatedOwner);
+      addTearDown(unrelated.close);
+
+      final noteId = newId();
+      final seeded = await store.commit(await store.read(), [
+        _draft(noteId, 'epoch-draft-${releaseFirst ? 'released' : 'active'}'),
+      ]);
+      final prepared = await store.preparePush(seeded, [noteId],
+          mode: SyncEnvelopeMode.standard);
+      final originalRequestId = prepared.push!.envelope.requestId;
+      await unrelated.commit(
+          await unrelated.read(), [_draft(newId(), 'unrelated-owner-note')]);
+
+      final t1 = await store.acquireSyncLease(
+          holder: 'tab-a', nowMs: 1000, ttlMs: 30000);
+      if (releaseFirst) {
+        expect(await store.releaseSyncLease(token: t1), isTrue);
+      }
+
+      await store.advanceEpoch();
+
+      final nextStore = await ProfileStore.open(
+          BrowserOwnerContext(owner: ownerId, epoch: 2));
+      addTearDown(nextStore.close);
+
+      // Unsynced note, pending journal / frozen retry requestId, and unrelated owner remain intact.
+      final recovered = await nextStore.read();
+      expect(recovered.notes[noteId]!.dirty, isTrue);
+      expect(recovered.notes[noteId]!.body,
+          'epoch-draft-${releaseFirst ? 'released' : 'active'}');
+      expect(recovered.push, isNotNull);
+      expect(recovered.push!.envelope.requestId, originalRequestId);
+      expect((await unrelated.read()).notes.length, 1);
+
+      // Old-epoch token stays permanently fenced across verify/renew/release/old handle.
+      await expectLater(
+        nextStore.verifySyncLease(token: t1, nowMs: 1001),
+        throwsA(isA<BrowserRecordException>().having(
+            (e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
+      );
+      await expectLater(
+        store.verifySyncLease(token: t1, nowMs: 1001),
+        throwsA(isA<BrowserRecordException>().having(
+            (e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
+      );
+      await expectLater(
+        nextStore.renewSyncLease(token: t1, nowMs: 1001, ttlMs: 30000),
+        throwsA(isA<BrowserRecordException>().having(
+            (e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
+      );
+      await expectLater(
+        nextStore.releaseSyncLease(token: t1),
+        throwsA(isA<BrowserRecordException>().having(
+            (e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
+      );
+
+      // New epoch acquires immediately (even before old expiry) with monotonic term > t1.term.
+      final t2 = await nextStore.acquireSyncLease(
+          holder: 'tab-b', nowMs: 1001, ttlMs: 30000);
+      expect(t2.owner, ownerId);
+      expect(t2.epoch, 2);
+      expect(t2.term, greaterThan(t1.term));
+
+      // Successor lease can actually verify, renew, sync-settle, and release cleanly.
+      await nextStore.verifySyncLease(token: t2, nowMs: 1002);
+      final renewed =
+          await nextStore.renewSyncLease(token: t2, nowMs: 2000, ttlMs: 30000);
+      expect(renewed.term, t2.term);
+      expect(await nextStore.releaseSyncLease(token: renewed), isTrue);
+
+      final gw = _ControllableGateway();
+      final result = await BrowserSync(
+        gw,
+        nextStore,
+        lease: BrowserTabLease(nextStore,
+            holder: 'tab-b',
+            ttlMs: 30000,
+            clock: () => 2500,
+            useWebLocks: false),
+      ).run();
+      expect(result, SyncResult.current);
+      expect(gw.pushRequests, [originalRequestId]);
+      final settled = await nextStore.read();
+      expect(settled.push, isNull);
+      expect(settled.notes[noteId]!.dirty, isFalse);
+      expect(settled.notes[noteId]!.serverVersion, 1);
+
+      // An old-epoch handle cannot read or mutate after transition, and a sibling
+      // owner remains isolated in its own database.
+      await expectLater(
+        store.read(),
+        throwsA(isA<BrowserRecordException>().having(
+            (e) => e.code, 'code', BrowserRecordFailure.contextMismatch)),
+      );
+      expect((await unrelated.read()).notes.length, 1);
+    }
+
+    // Advancing an epoch when no lease was ever held succeeds cleanly and starts at term 1.
+    final freshOwnerId = newId();
+    final fresh = await ProfileStore.open(
+        BrowserOwnerContext(owner: freshOwnerId, epoch: 1));
+    addTearDown(fresh.close);
+    await fresh.advanceEpoch();
+    final freshNext = await ProfileStore.open(
+        BrowserOwnerContext(owner: freshOwnerId, epoch: 2));
+    addTearDown(freshNext.close);
+    final freshToken = await freshNext.acquireSyncLease(
+        holder: 'tab-c', nowMs: 1000, ttlMs: 30000);
+    expect(freshToken.epoch, 2);
+    expect(freshToken.term, 1);
+    expect(await freshNext.releaseSyncLease(token: freshToken), isTrue);
   });
 }

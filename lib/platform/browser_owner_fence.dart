@@ -375,7 +375,10 @@ class BrowserOwnerFence {
   }
 
   /// Advance the same owner's epoch exactly once. No data row is touched.
-  /// Cross-owner transitions are refused until a dedicated-account DB design.
+  /// Any valid lease row from [expected] is atomically cleared and moved to
+  /// [next] while preserving monotonic [term], so old tokens stay permanently
+  /// fenced and the successor epoch can acquire immediately. Cross-owner
+  /// transitions are refused until a dedicated-account DB design.
   Future<void> transition({
     required BrowserOwnerContext expected,
     required BrowserOwnerContext next,
@@ -392,7 +395,29 @@ class BrowserOwnerFence {
     }
     final encoded = next._encode();
     await _guarded(expected, 'readwrite', (store, settled) {
-      settled.observe(store.put(encoded.toJS, contextKey.toJS));
+      final leaseRequest = store.get(leaseKey.toJS);
+      settled.observe(leaseRequest);
+      leaseRequest.onsuccess = ((JSAny? _) {
+        try {
+          final rawLease = leaseRequest.result;
+          if (rawLease != null) {
+            final current = _StoredLease.decode(rawLease, expected);
+            final advanced = _StoredLease(
+              owner: next.owner,
+              epoch: next.epoch,
+              holder: null,
+              term: current.term,
+              expiresAtMs: 0,
+            );
+            settled.observe(store.put(advanced.encode().toJS, leaseKey.toJS));
+          }
+          settled.observe(store.put(encoded.toJS, contextKey.toJS));
+        } on BrowserRecordException catch (error) {
+          settled.abortWith(error.code);
+        } catch (_) {
+          settled.abortWith(BrowserRecordFailure.enqueue);
+        }
+      }).toJS;
     });
   }
 
