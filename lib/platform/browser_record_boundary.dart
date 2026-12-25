@@ -29,6 +29,8 @@ enum BrowserRecordFailure {
   invalidPreimages,
   preimageMismatch,
   reservedKey,
+  leaseHeld,
+  leaseLost,
 }
 
 /// Safe typed verdict. Never retains DOM messages, keys or record contents.
@@ -269,7 +271,9 @@ class BrowserRecordBoundary {
           }
           final dartKey = (key as JSString).toDart;
           final dartValue = (value as JSString).toDart;
-          if (omitContext && dartKey == BrowserOwnerFence.contextKey) {
+          if (omitContext &&
+              (dartKey == BrowserOwnerFence.contextKey ||
+                  dartKey == BrowserOwnerFence.leaseKey)) {
             cursor.advance();
             return;
           }

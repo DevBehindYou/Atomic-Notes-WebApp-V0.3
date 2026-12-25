@@ -334,7 +334,7 @@ final class ProfileStore {
 
   Future<ProfileSnapshot> _write(
       ProfileSnapshot before, Map<String, ProfileNote> rows, BrowserPush? push,
-      {int? pullCursor}) async {
+      {int? pullCursor, SyncLeaseToken? lease, int? leaseNowMs}) async {
     final cursor = pullCursor ?? before.pullCursor;
     final value = ProfileSnapshot._encode(context, rows, push, cursor);
     if (push == null && rows.values.any((note) => note.dirty && !note.locked)) {
@@ -352,9 +352,41 @@ final class ProfileStore {
     await _fence.compareAndCommit(
         expected: context,
         expectedRecords: {_key: before._raw},
+        expectedLease: lease,
+        leaseNowMs: leaseNowMs,
         puts: {_key: value});
     return ProfileSnapshot._(context, value, rows, push, cursor);
   }
+
+  Future<SyncLeaseToken> acquireSyncLease({
+    required String holder,
+    required int nowMs,
+    required int ttlMs,
+    bool forceSupersede = false,
+  }) =>
+      _fence.acquireLease(
+        expected: context,
+        holder: holder,
+        nowMs: nowMs,
+        ttlMs: ttlMs,
+        forceSupersede: forceSupersede,
+      );
+
+  Future<SyncLeaseToken> renewSyncLease({
+    required SyncLeaseToken token,
+    required int nowMs,
+    required int ttlMs,
+  }) =>
+      _fence.renewLease(token: token, nowMs: nowMs, ttlMs: ttlMs);
+
+  Future<void> verifySyncLease({
+    required SyncLeaseToken token,
+    required int nowMs,
+  }) =>
+      _fence.verifyLease(token: token, nowMs: nowMs);
+
+  Future<bool> releaseSyncLease({required SyncLeaseToken token}) =>
+      _fence.releaseLease(token: token);
 
   /// All handles from the old epoch become stale, including this one.
   Future<void> advanceEpoch() => _fence.transition(

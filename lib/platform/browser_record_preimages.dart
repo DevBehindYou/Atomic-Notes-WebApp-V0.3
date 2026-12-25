@@ -7,12 +7,17 @@ extension BrowserRecordPreimages on BrowserOwnerFence {
   Future<void> compareAndCommit({
     required BrowserOwnerContext expected,
     required Map<String, String?> expectedRecords,
+    SyncLeaseToken? expectedLease,
+    int? leaseNowMs,
     Map<String, String> puts = const {},
     Map<String, String> inserts = const {},
     Set<String> deletes = const {},
   }) async {
     _boundary._checkOpen();
     expected._validate();
+    if (expectedLease != null && !expectedLease._matchesOwner(expected)) {
+      throw const BrowserRecordException(BrowserRecordFailure.leaseLost);
+    }
     // Bound caller-controlled collections before copying or allocating lists.
     if (expectedRecords.isEmpty ||
         expectedRecords.length > BrowserRecordBoundary.maxRecords) {
@@ -47,7 +52,7 @@ extension BrowserRecordPreimages on BrowserOwnerFence {
       }
     }
     await _guarded(expected, 'readwrite', (store, settled) {
-      var remaining = predicates.length;
+      var remaining = predicates.length + (expectedLease == null ? 0 : 1);
       var failed = false;
       var enqueued = false;
       void fail(BrowserRecordFailure cause) {
@@ -62,6 +67,27 @@ extension BrowserRecordPreimages on BrowserOwnerFence {
           enqueued = true;
           batch.enqueue(store, settled);
         }
+      }
+
+      if (expectedLease != null) {
+        final leaseReq = store.get(BrowserOwnerFence.leaseKey.toJS);
+        settled.observe(leaseReq);
+        leaseReq.onsuccess = ((JSAny? _) {
+          if (failed || enqueued) return;
+          try {
+            final current = _StoredLease.decode(leaseReq.result, expected);
+            final now = leaseNowMs ?? DateTime.now().millisecondsSinceEpoch;
+            if (!current.matchesToken(expectedLease, now)) {
+              fail(BrowserRecordFailure.leaseLost);
+            } else {
+              matched();
+            }
+          } on BrowserRecordException catch (error) {
+            fail(error.code);
+          } catch (_) {
+            fail(BrowserRecordFailure.enqueue);
+          }
+        }).toJS;
       }
 
       for (final entry in predicates.entries) {
