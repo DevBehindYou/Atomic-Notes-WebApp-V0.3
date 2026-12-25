@@ -35,20 +35,27 @@
     {
       "path": "lib/platform/browser_record_boundary.dart",
       "sourceSha256": "6b0ace3a5bfd7522090ef2ae09876197f8d0cef27c56ddee4e53a6ff03e289f0",
-      "importedSha256": "6b0ace3a5bfd7522090ef2ae09876197f8d0cef27c56ddee4e53a6ff03e289f0",
-      "changes": []
+      "importedSha256": "fafabfcb3637a83d6a8521d311234555867024c692dc3d81bf863973317cdd7e",
+      "changes": [
+        "C33 adds leaseHeld/leaseLost failure codes and omits BrowserOwnerFence.leaseKey alongside contextKey in guarded readSnapshot (raw readSnapshot unchanged)."
+      ]
     },
     {
       "path": "lib/platform/browser_owner_fence.dart",
       "sourceSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
-      "importedSha256": "a0bcf3961f0244df7530531190d3b6b0897b63562f6d56069ef94836a2cd5a17",
-      "changes": []
+      "importedSha256": "0d59eb6157887f9388c14a37f3a39a8135420d2eecfbd65f443080e8ec97bb03",
+      "changes": [
+        "C33 adds reserved @atomic/lease/v1 SyncLeaseToken codec and atomic acquire/renew/verify/release lease transactions preserving monotonic term.",
+        "C33 epoch recovery atomically clears and advances any existing @atomic/lease/v1 row inside BrowserOwnerFence.transition while preserving monotonic term and failing closed on malformed/wrong-epoch rows."
+      ]
     },
     {
       "path": "lib/platform/browser_record_preimages.dart",
       "sourceSha256": "13c79335a16754f2563cfd18329543c19630ba5f079dd0dfb72c96cc26ef0d6a",
-      "importedSha256": "13c79335a16754f2563cfd18329543c19630ba5f079dd0dfb72c96cc26ef0d6a",
-      "changes": []
+      "importedSha256": "ddabfbd7f7d0b13aa30fee67343b383b2c36e2cace2f90ee3904c865f744e781",
+      "changes": [
+        "C33 adds optional expectedLease/leaseNowMs check verified inside the same native IndexedDB readwrite transaction as compareAndCommit."
+      ]
     },
     {
       "path": "lib/theme/app_theme.dart",

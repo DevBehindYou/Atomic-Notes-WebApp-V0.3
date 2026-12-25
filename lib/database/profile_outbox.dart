@@ -209,7 +209,9 @@ extension ProfileOutbox on ProfileStore {
   /// The caller chooses the dirty rows after enforcing vault policy.
   /// Return the actual persisted envelope before dispatching any bytes.
   Future<ProfileSnapshot> preparePush(ProfileSnapshot before, List<String> ids,
-      {required SyncEnvelopeMode mode}) async {
+      {required SyncEnvelopeMode mode,
+      SyncLeaseToken? lease,
+      int? leaseNowMs}) async {
     _checkOwner(before);
     if (before.push != null ||
         ids.isEmpty ||
@@ -234,14 +236,17 @@ extension ProfileOutbox on ProfileStore {
     } on FormatException {
       _limit();
     }
-    return _write(before, before.notes, BrowserPush._(envelope));
+    return _write(before, before.notes, BrowserPush._(envelope),
+        lease: lease, leaseNowMs: leaseNowMs);
   }
 
   /// requestId comes from the dispatched request. The Server does not echo it.
   Future<ProfileSnapshot> acknowledgePush(ProfileSnapshot before,
       {required String requestId,
       required int status,
-      required Map<String, dynamic> response}) async {
+      required Map<String, dynamic> response,
+      SyncLeaseToken? lease,
+      int? leaseNowMs}) async {
     _checkOwner(before);
     final push = before.push;
     if (push == null ||
@@ -277,12 +282,13 @@ extension ProfileOutbox on ProfileStore {
           serverVersion: local.serverVersion,
           syncedSig: local.syncedSig);
     }
-    return _write(before, notes, receipt);
+    return _write(before, notes, receipt, lease: lease, leaseNowMs: leaseNowMs);
   }
 
   /// Release only an envelope the Server explicitly rejected before any writes.
   Future<ProfileSnapshot> releaseUncommittedPush(
-      ProfileSnapshot before, String requestId) {
+      ProfileSnapshot before, String requestId,
+      {SyncLeaseToken? lease, int? leaseNowMs}) {
     _checkOwner(before);
     final push = before.push;
     if (push == null ||
@@ -290,13 +296,16 @@ extension ProfileOutbox on ProfileStore {
         push.envelope.requestId != requestId) {
       _invalid();
     }
-    return _write(before, before.notes, null);
+    return _write(before, before.notes, null,
+        lease: lease, leaseNowMs: leaseNowMs);
   }
 
   /// Conflicts require a pull and version preservation in the transport layer.
   /// Leave the receipt intact until that work can be performed.
   Future<ProfileSnapshot> settlePush(ProfileSnapshot before,
-      {bool retainConflictsForPull = false}) async {
+      {bool retainConflictsForPull = false,
+      SyncLeaseToken? lease,
+      int? leaseNowMs}) async {
     _checkOwner(before);
     final push = before.push;
     if (push == null ||
@@ -345,6 +354,6 @@ extension ProfileOutbox on ProfileStore {
           serverVersion: version,
           syncedSig: BrowserPush._contentSig(sent));
     }
-    return _write(before, notes, null);
+    return _write(before, notes, null, lease: lease, leaseNowMs: leaseNowMs);
   }
 }

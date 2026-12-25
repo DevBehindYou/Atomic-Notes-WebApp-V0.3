@@ -59,6 +59,7 @@ class _Workspace extends StatefulWidget {
 class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   GatewayClient get _gateway => widget.gateway;
   ProfileStore? _store;
+  BrowserTabLease? _lease;
   ProfileSnapshot? _profile;
   UploadCooldown? _cooldown;
   Timer? _noticeExpiry;
@@ -95,6 +96,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _showRewards = false;
     _noticeExpiry?.cancel();
     _cooldown = null;
+    _lease?.dispose();
+    _lease = null;
     _store?.close();
     _store = null;
     _profile = null;
@@ -124,6 +127,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       return;
     }
     _store = opened;
+    _lease = BrowserTabLease(opened);
     _profile = await opened.read();
     _owner = owner;
     _cooldown = UploadCooldown(owner);
@@ -160,11 +164,21 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
 
   Future<void> _sync({bool keepBoth = false, int? availableSlots}) async {
     final store = _store!;
+    final lease = _lease!;
     final cooldown = _cooldown!;
     final SyncResult outcome;
     try {
-      outcome = await BrowserSync(_SyncGateway(_gateway, cooldown), store)
+      outcome = await BrowserSync(_SyncGateway(_gateway, cooldown), store,
+              lease: lease)
           .run(keepBoth: keepBoth, availableSlots: availableSlots);
+    } on SyncOwnershipLost {
+      if (!mounted || !identical(store, _store)) return;
+      final current = await store.read();
+      if (!mounted || !identical(store, _store)) return;
+      _profile = current;
+      _status =
+          'Another tab is syncing your notes. Your edits are saved in this browser — wait a moment and try Sync again.';
+      return;
     } on UploadPaused {
       if (!mounted || !identical(store, _store)) return;
       _refreshNoticeAtExpiry(cooldown);
@@ -325,9 +339,8 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
             ),
             menuChildren: [
               MenuItemButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() => _showRewards = true),
+                  onPressed:
+                      _busy ? null : () => setState(() => _showRewards = true),
                   child: const Text('Rewards')),
               MenuItemButton(
                   onPressed: () => _run(() async {

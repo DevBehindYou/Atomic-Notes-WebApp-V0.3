@@ -8,7 +8,7 @@ extension ProfilePull on ProfileStore {
   /// cloud version never replaces an unsynced local edit.
   Future<ProfileSnapshot?> applyPull(
       ProfileSnapshot before, Map<String, dynamic> reply,
-      {bool keepBoth = false}) async {
+      {bool keepBoth = false, SyncLeaseToken? lease, int? leaseNowMs}) async {
     _checkOwner(before);
     if (before.push != null) _invalid();
     final next = reply['nextCursor'];
@@ -89,11 +89,14 @@ extension ProfilePull on ProfileStore {
       // Persist safety updates from the page. Reading it again is harmless
       // because applied rows now have the newer revision. Do not skip the
       // unresolved row by advancing the cursor.
-      if (applied) await _write(before, notes, null);
+      if (applied) {
+        await _write(before, notes, null, lease: lease, leaseNowMs: leaseNowMs);
+      }
       return null;
     }
     if (rows.isEmpty && next == before.pullCursor) return before;
-    return _write(before, notes, null, pullCursor: next);
+    return _write(before, notes, null,
+        pullCursor: next, lease: lease, leaseNowMs: leaseNowMs);
   }
 
   ProfileNote _fromServer(Object? row) {
