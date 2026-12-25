@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'archive_manifest.dart';
@@ -13,13 +14,27 @@ enum ConflictChoice { keepDevice, useArchive }
 /// `cleanup`: every copy is written; only staged data remains to discard.
 enum RestorePhase { staging, committing, cleanup }
 
+/// Distinguishes an unrecorded backup (`null` from `readBackup`) from a backup
+/// recorded for a note that did not exist before restore (`BackupEntry(null)`).
+class BackupEntry {
+  const BackupEntry(this.previous);
+  final Map<String, Object?>? previous;
+}
+
 /// The durable record of a restore in progress. It is written before the first
 /// change to the target, so a restart/reload can finish or undo the restore.
+///
+/// [appliedIds] and [preservedIds] track per-item completion inside
+/// `committing` so a repeat resume never replays an already-applied record
+/// over a later edit. Empty lists are omitted from JSON so legacy 3-field
+/// markers stay valid.
 class RestoreMarker {
   const RestoreMarker({
     required this.operationId,
     required this.phase,
     required this.ids,
+    this.appliedIds = const [],
+    this.preservedIds = const [],
   });
 
   final String operationId;
@@ -28,38 +43,108 @@ class RestoreMarker {
   /// The notes this restore writes, in order.
   final List<String> ids;
 
+  /// Ids whose archive record has already been applied (or matched).
+  final List<String> appliedIds;
+
+  /// Ids whose newer device edit was preserved instead of overwritten.
+  final List<String> preservedIds;
+
+  RestoreMarker withProgress({
+    RestorePhase? phase,
+    List<String>? appliedIds,
+    List<String>? preservedIds,
+  }) =>
+      RestoreMarker(
+        operationId: operationId,
+        phase: phase ?? this.phase,
+        ids: ids,
+        appliedIds: List<String>.unmodifiable(appliedIds ?? this.appliedIds),
+        preservedIds:
+            List<String>.unmodifiable(preservedIds ?? this.preservedIds),
+      );
+
   Map<String, Object> toJson() => {
         'operationId': operationId,
         'phase': phase.name,
         'ids': ids,
+        if (appliedIds.isNotEmpty) 'appliedIds': appliedIds,
+        if (preservedIds.isNotEmpty) 'preservedIds': preservedIds,
       };
 
+  static const _allowedKeys = {
+    'operationId',
+    'phase',
+    'ids',
+    'appliedIds',
+    'preservedIds',
+  };
+
+  static List<String> _parseSubset(
+    Object? raw,
+    Set<String> allowed,
+    String label,
+  ) {
+    if (raw == null) return const [];
+    if (raw is! List || raw.any((id) => id is! String)) {
+      throw FormatException('Invalid restore marker $label');
+    }
+    final list = raw.cast<String>();
+    final seen = <String>{};
+    for (final id in list) {
+      if (!allowed.contains(id) || !seen.add(id)) {
+        throw FormatException('Invalid restore marker $label');
+      }
+    }
+    return List<String>.unmodifiable(list);
+  }
+
   static RestoreMarker fromJson(Map<String, Object?> json) {
-    if (json.length != 3 ||
+    if (!json.keys.every(_allowedKeys.contains) ||
         json['operationId'] is! String ||
         json['phase'] is! String ||
         json['ids'] is! List ||
         (json['ids'] as List).any((id) => id is! String)) {
       throw const FormatException('Invalid restore marker');
     }
+    final ids = List<String>.unmodifiable((json['ids'] as List).cast<String>());
+    final idSet = ids.toSet();
+    final appliedIds = _parseSubset(json['appliedIds'], idSet, 'appliedIds');
+    final preservedIds =
+        _parseSubset(json['preservedIds'], idSet, 'preservedIds');
+    if (appliedIds.any(preservedIds.contains)) {
+      throw const FormatException('Invalid restore marker progress');
+    }
     return RestoreMarker(
       operationId: json['operationId'] as String,
       phase: RestorePhase.values.byName(json['phase'] as String),
-      ids: List<String>.unmodifiable((json['ids'] as List).cast<String>()),
+      ids: ids,
+      appliedIds: appliedIds,
+      preservedIds: preservedIds,
     );
   }
 }
 
 /// The isolated persistence a restore runs against. Every method is one
 /// persistence boundary: a crash or page reload may happen before or after any
-/// of them.
+/// of them. Marker admission, phase transitions, progress recording, and
+/// cleanup are atomic compare-and-set operations scoped to one marker value.
 abstract class RestoreStore {
   /// The note currently in the target, as the device stores it.
   Future<Map<String, Object?>?> current(String id);
 
   Future<RestoreMarker?> readMarker();
-  Future<void> writeMarker(RestoreMarker marker);
-  Future<void> clearMarker();
+
+  /// Atomically writes [marker] only if no marker currently exists.
+  /// Returns `true` when claimed, `false` if another operation owns it.
+  Future<bool> claimMarker(RestoreMarker marker);
+
+  /// Atomically replaces the marker with [next] only if it matches [expected].
+  /// Returns `true` when transitioned, `false` on mismatch.
+  Future<bool> transitionMarker(RestoreMarker expected, RestoreMarker next);
+
+  /// Atomically deletes the marker only if it matches [expected].
+  /// Returns `true` when cleared, `false` on mismatch.
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected);
 
   /// Staged copies live apart from the target until commit.
   Future<void> stage(
@@ -70,17 +155,37 @@ abstract class RestoreStore {
   Future<Map<String, Object?>?> staged(String operationId, String id);
   Future<void> discardStaged(String operationId);
 
+  /// Returns `null` when no backup was recorded yet for ([operationId], [id]),
+  /// `BackupEntry(null)` when the note did not exist prior to restore, or
+  /// `BackupEntry(record)` holding the pre-restore target record.
+  Future<BackupEntry?> readBackup(String operationId, String id);
+
   /// Keeps the target's previous version of [id] before it is replaced.
-  /// [previous] is null when the note did not exist here.
-  Future<bool> hasBackup(String operationId, String id);
+  /// Write-once per ([operationId], [id]): an existing backup is never
+  /// overwritten. [previous] is null when the note did not exist here.
   Future<void> backup(
     String operationId,
     String id,
     Map<String, Object?>? previous,
   );
 
-  /// Replaces the target's record for [id].
-  Future<void> put(String id, Map<String, Object?> record);
+  /// Records durable reconciliation evidence when resume detects a newer
+  /// target edit and preserves it instead of overwriting with [stagedRecord].
+  Future<void> recordReconciliation(
+    String operationId,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord,
+  );
+
+  /// Atomically replaces the target's record for [id] with [record] only if
+  /// the current target record matches [expected] (`null` means absent).
+  /// Returns `true` when written, `false` if the target changed concurrently.
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  });
 }
 
 class RestoreRefused implements Exception {
@@ -97,15 +202,24 @@ class RestoreCancelled implements Exception {
 }
 
 class RestoreResult {
-  const RestoreResult(this.operationId, this.written, this.kept);
+  const RestoreResult(
+    this.operationId,
+    this.written,
+    this.kept, {
+    this.preserved = const [],
+  });
   final String operationId;
 
   /// Ids written from the archive. Their previous versions are kept in the
   /// store's backup for [operationId].
   final List<String> written;
 
-  /// Conflicting ids left as they are on this device.
+  /// Conflicting ids left as they are on this device by user choice.
   final List<String> kept;
+
+  /// Ids preserved untouched because a newer device edit appeared after the
+  /// pre-restore backup was taken.
+  final List<String> preserved;
 }
 
 /// Restores a validated archive in two durable phases, with no silent merge
@@ -122,10 +236,10 @@ class RestoreCoordinator {
   /// archive is refused before anything is written.
   ///
   /// Optional [preflight] runs after the archive is verified against
-  /// [approved] and before the `staging` marker is written, so target-specific
+  /// [approved] and before the `staging` marker is claimed, so target-specific
   /// checks (owner binding, pending outbox, capacity) refuse without writing.
   /// Optional [cancel] is honored only before `RestorePhase.committing` is
-  /// written; any staged copies created before cancellation are discarded.
+  /// committed; any staged copies created before cancellation are discarded.
   Future<RestoreResult> restore(
     ArchiveByteSource Function() open, {
     required ImportPreview approved,
@@ -215,14 +329,17 @@ class RestoreCoordinator {
     if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
 
     final operationId = _operationId();
-    // Staging: the target is not touched.
-    await store.writeMarker(
-      RestoreMarker(
-        operationId: operationId,
-        phase: RestorePhase.staging,
-        ids: ids,
-      ),
+    final stagingMarker = RestoreMarker(
+      operationId: operationId,
+      phase: RestorePhase.staging,
+      ids: ids,
     );
+    // Atomic admission: only one operation may claim the marker.
+    if (!await store.claimMarker(stagingMarker)) {
+      throw const RestoreRefused(
+        'An earlier restore has not finished. Finish it before starting another.',
+      );
+    }
     try {
       for (final id in ids) {
         if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
@@ -230,65 +347,269 @@ class RestoreCoordinator {
       }
       if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
     } on RestoreCancelled {
-      await _cleanup(operationId);
+      await _abortStaging(stagingMarker);
       rethrow;
     }
 
-    await store.writeMarker(
-      RestoreMarker(
-        operationId: operationId,
-        phase: RestorePhase.committing,
-        ids: ids,
-      ),
+    final committingMarker =
+        stagingMarker.withProgress(phase: RestorePhase.committing);
+    if (!await store.transitionMarker(stagingMarker, committingMarker)) {
+      // Another operation cleared or superseded this staging marker before
+      // commit. Never modify the marker; discard only our own staged copies if
+      // this operation is no longer active.
+      if ((await store.readMarker())?.operationId != operationId) {
+        await store.discardStaged(operationId);
+      }
+      throw const RestoreRefused(
+        'This restore was interrupted before commit. Review and try again.',
+      );
+    }
+    final outcome = await _commit(committingMarker);
+    return RestoreResult(
+      operationId,
+      outcome.applied,
+      kept,
+      preserved: outcome.preserved,
     );
-    await _commit(operationId, ids);
-    return RestoreResult(operationId, ids, kept);
   }
 
   /// Finishes or undoes a restore a crash or reload interrupted. Returns the
   /// finished operation id, or null when nothing was pending or it was undone.
   Future<String?> resume() async {
-    final marker = await store.readMarker();
-    if (marker == null) return null;
-    switch (marker.phase) {
-      case RestorePhase.staging:
-        await _cleanup(marker.operationId);
-        return null;
-      case RestorePhase.committing:
-        await _commit(marker.operationId, marker.ids);
-      case RestorePhase.cleanup:
-        await _cleanup(marker.operationId);
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final marker = await store.readMarker();
+      if (marker == null) return null;
+      switch (marker.phase) {
+        case RestorePhase.staging:
+          final cleared = await _abortStaging(marker);
+          if (cleared) return null;
+          // Another tab either cleared staging or moved the same op forward.
+          final fresh = await store.readMarker();
+          if (fresh == null || fresh.operationId != marker.operationId) {
+            return null;
+          }
+          continue;
+        case RestorePhase.committing:
+          await _commit(marker);
+          return marker.operationId;
+        case RestorePhase.cleanup:
+          await _cleanupAfterCommit(marker);
+          return marker.operationId;
+      }
     }
-    return marker.operationId;
+    throw const RestoreRefused(
+      'The active restore changed repeatedly. Retry resume.',
+    );
   }
 
-  Future<void> _commit(String operationId, List<String> ids) async {
-    for (final id in ids) {
-      final record = await store.staged(operationId, id);
+  Future<({List<String> applied, List<String> preserved})> _commit(
+    RestoreMarker initial,
+  ) async {
+    var marker = initial;
+    final op = initial.operationId;
+
+    Future<bool> advance({
+      RestorePhase? phase,
+      String? addApplied,
+      String? addPreserved,
+    }) async {
+      for (var attempt = 0; attempt < 8; attempt++) {
+        final applied = List<String>.of(marker.appliedIds);
+        final preserved = List<String>.of(marker.preservedIds);
+        if (addApplied != null &&
+            !applied.contains(addApplied) &&
+            !preserved.contains(addApplied)) {
+          applied.add(addApplied);
+        }
+        if (addPreserved != null &&
+            !preserved.contains(addPreserved) &&
+            !applied.contains(addPreserved)) {
+          preserved.add(addPreserved);
+        }
+        final next = marker.withProgress(
+          phase: phase,
+          appliedIds: applied,
+          preservedIds: preserved,
+        );
+        if (next.phase == marker.phase &&
+            _sameList(next.appliedIds, marker.appliedIds) &&
+            _sameList(next.preservedIds, marker.preservedIds)) {
+          return true;
+        }
+        if (await store.transitionMarker(marker, next)) {
+          marker = next;
+          return true;
+        }
+        final fresh = await store.readMarker();
+        if (fresh == null || fresh.operationId != op) {
+          return false;
+        }
+        marker = fresh;
+        if (fresh.phase == RestorePhase.cleanup) {
+          return false;
+        }
+      }
+      throw const RestoreRefused(
+        'The active restore changed repeatedly. Retry resume.',
+      );
+    }
+
+    Future<void> preserveNewerEdit(
+      String id,
+      Map<String, Object?> stagedRecord,
+      Map<String, Object?> observed,
+    ) async {
+      await store.recordReconciliation(op, id, stagedRecord, observed);
+      await advance(addPreserved: id);
+    }
+
+    for (final id in initial.ids) {
+      if (marker.phase != RestorePhase.committing) break;
+      if (marker.appliedIds.contains(id) || marker.preservedIds.contains(id)) {
+        continue;
+      }
+      final record = await store.staged(op, id);
       if (record == null) {
+        final fresh = await store.readMarker();
+        if (fresh == null || fresh.operationId != op) {
+          return (
+            applied: marker.appliedIds,
+            preserved: marker.preservedIds,
+          );
+        }
+        if (fresh.phase == RestorePhase.cleanup) {
+          await _cleanupAfterCommit(fresh);
+          return (
+            applied: fresh.appliedIds,
+            preserved: fresh.preservedIds,
+          );
+        }
         // A committing marker is only written after every copy was staged.
         throw const RestoreRefused(
           'The restore copy is incomplete. Your notes are unchanged by it.',
         );
       }
-      if (!await store.hasBackup(operationId, id)) {
-        await store.backup(operationId, id, await store.current(id));
+
+      var savedBackup = await store.readBackup(op, id);
+      if (savedBackup == null) {
+        final current = await store.current(id);
+        await store.backup(op, id, current);
+        savedBackup = await store.readBackup(op, id);
+        savedBackup ??= BackupEntry(current);
       }
-      await store.put(id, record);
+
+      final current = await store.current(id);
+      if (restoreRecordsEqual(current, record)) {
+        // Already durably applied (e.g., crash occurred before progress write).
+        final active = await advance(addApplied: id);
+        if (!active) break;
+        continue;
+      }
+
+      if (restoreRecordsEqual(current, savedBackup.previous)) {
+        final wrote = await store.putIfMatches(
+          id,
+          expected: savedBackup.previous,
+          record: record,
+        );
+        if (wrote) {
+          final active = await advance(addApplied: id);
+          if (!active) break;
+          continue;
+        }
+        // Concurrent edit landed between read and conditional commit.
+        final latest = await store.current(id);
+        if (restoreRecordsEqual(latest, record)) {
+          final active = await advance(addApplied: id);
+          if (!active) break;
+          continue;
+        }
+        if (latest != null) {
+          await preserveNewerEdit(id, record, latest);
+        } else {
+          await preserveNewerEdit(id, record, const <String, Object?>{});
+        }
+        if (marker.phase != RestorePhase.committing) break;
+        continue;
+      }
+
+      // Target differs from both the immutable pre-restore backup and the
+      // staged archive copy: a newer edit happened after backup. Preserve it
+      // and retain durable reconciliation evidence.
+      await preserveNewerEdit(id, record, current ?? const <String, Object?>{});
+      if (marker.phase != RestorePhase.committing) break;
     }
-    await store.writeMarker(
-      RestoreMarker(
-        operationId: operationId,
-        phase: RestorePhase.cleanup,
-        ids: ids,
-      ),
+
+    if (marker.phase == RestorePhase.committing) {
+      await advance(phase: RestorePhase.cleanup);
+    }
+    if (marker.phase == RestorePhase.cleanup && marker.operationId == op) {
+      await _cleanupAfterCommit(marker);
+    } else {
+      final fresh = await store.readMarker();
+      if (fresh != null &&
+          fresh.operationId == op &&
+          fresh.phase == RestorePhase.cleanup) {
+        await _cleanupAfterCommit(fresh);
+      }
+    }
+    return (
+      applied: marker.appliedIds,
+      preserved: marker.preservedIds,
     );
-    await _cleanup(operationId);
   }
 
-  Future<void> _cleanup(String operationId) async {
-    await store.discardStaged(operationId);
-    await store.clearMarker();
+  /// Clears a `staging` marker FIRST before discarding staged records so a
+  /// concurrent transition into `committing` can never run with missing items.
+  Future<bool> _abortStaging(RestoreMarker expected) async {
+    final cleared = await store.clearMarkerIfMatches(expected);
+    if (cleared) {
+      await store.discardStaged(expected.operationId);
+      return true;
+    }
+    final fresh = await store.readMarker();
+    if (fresh == null || fresh.operationId != expected.operationId) {
+      await store.discardStaged(expected.operationId);
+    }
+    return false;
+  }
+
+  Future<void> _cleanupAfterCommit(RestoreMarker cleanupMarker) async {
+    await store.discardStaged(cleanupMarker.operationId);
+    await store.clearMarkerIfMatches(cleanupMarker);
+  }
+
+  static bool _sameList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static Object? _canonicalize(Object? value) {
+    if (value is Map) {
+      final keys = value.keys.map((k) => k.toString()).toList()..sort();
+      return {for (final k in keys) k: _canonicalize(value[k])};
+    }
+    if (value is List) {
+      return [for (final item in value) _canonicalize(item)];
+    }
+    return value;
+  }
+
+  /// Deterministic JSON serialization used for record equality and digests.
+  static String canonicalRecordJson(Map<String, Object?>? record) =>
+      jsonEncode(_canonicalize(record));
+
+  /// Deep structural equality for persisted note records (treating `null` as
+  /// absence).
+  static bool restoreRecordsEqual(
+    Map<String, Object?>? a,
+    Map<String, Object?>? b,
+  ) {
+    if (a == null || b == null) return a == b;
+    return canonicalRecordJson(a) == canonicalRecordJson(b);
   }
 
   static const _changed =

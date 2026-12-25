@@ -1,6 +1,6 @@
 # Browser Backup, Export, Validation, and Restore (C34)
 
-Status: **Implemented in isolated `lib/recovery/` modules** on `antigravity/c34-browser-backup` (base `fe8113787a9fb9de22e0febb1c91867a27bbb71d`). Not wired to UI startup or `lib/platform/browser_workspace_web.dart` yet. `.github/workflows/browser-foundations.yml` wiring is **serialized behind C33** and intentionally untouched here.
+Status: **Implemented in isolated `lib/recovery/` modules** on `antigravity/c34-browser-backup` (rebased/merged over C33 WebApp `main` `9a3cf0220bcb70ccdbbe1d2a34667a51c7cec147`). Not wired to UI startup or `lib/platform/browser_workspace_web.dart` yet. Wired into `.github/workflows/browser-foundations.yml` alongside the C33 multi-tab and reload proofs.
 
 ## Scope and files
 
@@ -13,7 +13,7 @@ Status: **Implemented in isolated `lib/recovery/` modules** on `antigravity/c34-
 - `test/recovery/` — VM tests (`archive_manifest_test.dart`, `export_writer_test.dart`, `import_validator_test.dart`, `restore_coordinator_test.dart`) and real Chromium IndexedDB tests (`browser_backup_adapter_test.dart`).
 - `tool/browser_backup_probe.dart`, `tool/run_browser_backup_proof.py`, `tool/test_browser_backup_proof.py` — disposable headless Chromium end-to-end proof plus unit tests for the independent Python App C11–C12 verifier.
 
-Zero changes to `lib/database/*`, `lib/api/*`, `lib/platform/*`, `lib/main.dart`, `lib/theme/*`, `pubspec.yaml`, `pubspec.lock`, or `.github/workflows/*`.
+Zero changes to `lib/database/*`, `lib/api/*`, `lib/platform/*`, `lib/main.dart`, `lib/theme/*`, `pubspec.yaml`, or `pubspec.lock`. `.github/workflows/browser-foundations.yml` runs both C33 and C34 proofs.
 
 ## Wire-format parity with App C11–C14 (`48b371c73cf315278e978063df3a581f32e1925d`)
 
@@ -33,9 +33,14 @@ Zero changes to `lib/database/*`, `lib/api/*`, `lib/platform/*`, `lib/main.dart`
 - **Owner fencing**: `BrowserBackupAdapter` and `BrowserRestoreStageStore` require `expectedOwner == store.context.owner`. The staging IndexedDB database (`atomic.restore-stage.v1.<sha256(owner)>`) is isolated from `atomic.profile.v1.<sha256(owner)>` and fenced with `BrowserOwnerFence` at epoch 1 so same-owner `resume()` survives a profile epoch bump while cross-owner access is refused.
 - **Pending outbox refusal**: `restore()` and `put()` refuse while `before.push != null` (`RestoreRefused`) so queued outbox edits are never clobbered or interleaved with restore.
 - **Capacity preflight**: Before writing any staging marker, `BrowserBackupAdapter` checks `BrowserRecordBoundary.maxRecords` (`256`) and `BrowserRecordBoundary.maxBytes` (`4 MiB`), including `ProfileStore`'s `410,000`-byte dirty-unlocked sync headroom reserve.
-- **Two-phase durable restore**:
-  - `staging`: writes marker + staged records in the isolated staging DB; `ProfileStore` is untouched. On cancel or restart/reload, `resume()` discards staged records and clears the marker (returns `null`).
-  - `committing`: backs up each previous target record once (preserving full local metadata), commits each note via `ProfileStore.commit()` (`compareAndCommit`), moves marker to `cleanup`, discards staged records, and clears the marker. Backups remain in `atomic.restore-stage.v1.<sha256(owner)>` until explicitly removed via `deleteBackups(operationId)`.
+- **Two-phase durable restore with atomic operation ownership and newer-edit preservation**:
+  - `claimMarker`: atomically inserts `restore/marker/v1` only when absent (`compareAndCommit` with `expectedRecords: {markerKey: null}`), so only one same-owner restore can enter `staging`.
+  - `transitionMarker` / `clearMarkerIfMatches`: every phase change, progress update, cancel, and cleanup compares the exact expected marker JSON (`operationId`, `phase`, `ids`, `appliedIds`, `preservedIds`) before mutating or deleting. A blocked or stale contender never alters another operation's marker.
+  - `staging`: writes marker + staged records in the isolated staging DB; `ProfileStore` is untouched. On cancel or restart/reload, `resume()` clears the matching `staging` marker first (preventing a concurrent `staging -> committing` race against missing staged copies) and then discards staged records (returns `null`).
+  - `committing`: backs up each previous target record once (write-once CAS under `restore/backup/<op>`, preserving full local metadata) and writes via `putIfMatches(id, expected: backup.previous, record: staged)` backed by `ProfileStore.commit()` (`compareAndCommit`). If a crash occurs between a durable note write and marker progress recording:
+    - When `current == staged`, `resume()` recognizes the write as already applied, skips rewriting, and records `id` in `appliedIds`.
+    - When `current != backup.previous && current != staged`, `resume()` preserves the newer edit untouched, records durable reconciliation evidence (`outcome: "preservedNewerEdit"`, `staged`, `observedSha256`) under `restore/reconcile/<op>` while keeping `restore/backup/<op>` intact, and records `id` in `preservedIds` so repeat resumes never replay an archive copy over a subsequent edit.
+  - `cleanup`: transitions atomically to `cleanup`, discards staged records, and deletes only the matching `cleanup` marker. Backups and reconciliation entries remain in `atomic.restore-stage.v1.<sha256(owner)>` until explicitly removed via `deleteBackups(operationId)`.
 - **No silent merge**: conflicts require explicit `ConflictChoice.keepDevice` or `ConflictChoice.useArchive`.
 - **Transaction abort safety**: If IndexedDB aborts a `ProfileStore.commit()` transaction, the profile snapshot rolls back atomically while the `committing` marker remains resumable.
 
@@ -49,17 +54,18 @@ Zero changes to `lib/database/*`, `lib/api/*`, `lib/platform/*`, `lib/main.dart`
 | Native `FileExportTarget` / `dart:io` | Excluded; browser recovery uses `ExportTarget` / `MemoryExportTarget` and `ArchiveByteSource.bytes(...)` (zero `dart:io` imports). | Web browser boundary (C34). |
 | Exact `package:characters` grapheme count for tags `> 40` UTF-16 units | Approximated via `_approxGraphemeCount` (handles regional indicators, combining marks, variation selectors, skin tones, and ZWJ sequences) because `pubspec.yaml` does not declare `characters`. Rare edge-case Unicode grapheme break clusters (e.g. complex Indic conjuncts) may differ slightly from App. | `pubspec.yaml` lockfile boundary. |
 | Browser Argon2id runtime cost | Pure-Dart `DartArgon2id` (`65536` KiB / `3` / `1`) works in both VM and browser (`dart2js`) yielding every 500 blocks, but is CPU/memory-heavy on single-threaded browser UI threads; UI wiring should run password derivation visibly with cancellation/progress or inside a Web Worker. | Future UI integration task. |
-| Staging + backup size ceiling | `BrowserRestoreStageStore` shares `BrowserRecordBoundary.maxBytes` (`4 MiB`) per owner DB (`restore/marker/v1`, `restore/stage/<op>`, `restore/backup/<op>`). Note backups persist until pruned. | `lib/platform/browser_record_boundary.dart`. |
+| Staging + backup size ceiling | `BrowserRestoreStageStore` shares `BrowserRecordBoundary.maxBytes` (`4 MiB`) per owner DB (`restore/marker/v1`, `restore/stage/<op>`, `restore/backup/<op>`, `restore/reconcile/<op>`). Backups and reconciliation entries persist until pruned. | `lib/platform/browser_record_boundary.dart`. |
 | Existing `remoteProtected` conflict overwritten via `useArchive` | `RestoreCoordinator.restoreRecord` sets `dirty: true, remoteProtected: false, serverVersion: 0, syncedSig: ''` matching App C14; UI integration should warn or disallow overwriting `remoteProtected` notes if policy requires. | `lib/database/profile_store.dart` / `lib/api/browser_sync.dart`. |
 | Timestamp normalization | Non-millisecond UTC inputs such as `...Z`, `...+00:00`, or `....123000Z` normalize to `ProfileNote`-compatible `.mmmZ` / `.mmmuuuZ`. Non-UTC offsets (e.g. `+02:00`) and >6 fractional digits are rejected. | `ProfileNote._validTime` (`lib/database/profile_store.dart`). |
 
-## CI wiring note
+## CI wiring
 
-`.github/workflows/browser-foundations.yml` is owned by C33 in parallel and was not modified. Once C33 lands, wire:
-- `flutter test --no-pub test/recovery/`
-- `flutter test --no-pub --platform chrome test/recovery/`
-- `python -m unittest tool/test_browser_backup_proof.py`
-- `python tool/run_browser_backup_proof.py`
+`.github/workflows/browser-foundations.yml` runs both the C33 and C34 suites in draft PR `#13`:
+- `flutter test --no-pub test/recovery/archive_manifest_test.dart test/recovery/export_writer_test.dart test/recovery/import_validator_test.dart test/recovery/restore_coordinator_test.dart`
+- `python3 -m unittest discover -s tool -p 'test_browser_*_proof.py'`
+- `python3 tool/run_browser_backup_proof.py` (with `python3-cryptography` availability guard)
+- `flutter test --no-pub --platform chrome ... test/browser_multitab_test.dart test/recovery/browser_backup_adapter_test.dart`
+- `python3 tool/run_browser_multitab_proof.py` and `python3 tool/run_profile_reload.py`
 
 ## Rollback
 

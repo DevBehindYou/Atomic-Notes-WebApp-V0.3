@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -75,13 +76,26 @@ class _Store implements RestoreStore {
   Map<String, Object?>? marker;
   final staging = <String, Map<String, Map<String, Object?>>>{};
   final backups = <String, Map<String, Map<String, Object?>?>>{};
+  final reconciliations = <String, Map<String, Map<String, Object?>>>{};
   int calls = 0;
   int? failAt;
   final writes = <String>[];
+  Future<void> Function(RestoreMarker?)? onReadMarker;
+  Future<void> Function(RestoreMarker)? afterClaimMarker;
+  void Function(String id)? beforePut;
 
   void _boundary() {
     calls++;
     if (failAt != null && calls == failAt) throw const _Crash();
+  }
+
+  Map<String, Object?> _cloneMarker(RestoreMarker value) =>
+      jsonDecode(jsonEncode(value.toJson())) as Map<String, Object?>;
+
+  bool _markerMatches(RestoreMarker expected) {
+    if (marker == null) return false;
+    return RestoreCoordinator.canonicalRecordJson(marker) ==
+        RestoreCoordinator.canonicalRecordJson(expected.toJson());
   }
 
   @override
@@ -94,21 +108,49 @@ class _Store implements RestoreStore {
   @override
   Future<RestoreMarker?> readMarker() async {
     _boundary();
-    return marker == null ? null : RestoreMarker.fromJson(marker!);
+    final decoded = marker == null ? null : RestoreMarker.fromJson(marker!);
+    await onReadMarker?.call(decoded);
+    return decoded;
   }
 
   @override
-  Future<void> writeMarker(RestoreMarker value) async {
+  Future<bool> claimMarker(RestoreMarker value) async {
     _boundary();
-    writes.add('marker:${value.phase.name}');
-    marker = jsonDecode(jsonEncode(value.toJson())) as Map<String, Object?>;
+    if (marker != null) {
+      writes.add('claimMarker:refused');
+      return false;
+    }
+    writes.add('claimMarker:${value.phase.name}');
+    marker = _cloneMarker(value);
+    await afterClaimMarker?.call(value);
+    return true;
   }
 
   @override
-  Future<void> clearMarker() async {
+  Future<bool> transitionMarker(
+    RestoreMarker expected,
+    RestoreMarker next,
+  ) async {
     _boundary();
+    if (!_markerMatches(expected)) {
+      writes.add('transitionMarker:refused');
+      return false;
+    }
+    writes.add('marker:${next.phase.name}');
+    marker = _cloneMarker(next);
+    return true;
+  }
+
+  @override
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected) async {
+    _boundary();
+    if (!_markerMatches(expected)) {
+      writes.add('clearMarker:refused');
+      return false;
+    }
     writes.add('clearMarker');
     marker = null;
+    return true;
   }
 
   @override
@@ -132,23 +174,55 @@ class _Store implements RestoreStore {
   }
 
   @override
-  Future<bool> hasBackup(String op, String id) async {
+  Future<BackupEntry?> readBackup(String op, String id) async {
     _boundary();
-    return backups[op]?.containsKey(id) ?? false;
+    final map = backups[op];
+    if (map == null || !map.containsKey(id)) return null;
+    final prev = map[id];
+    return BackupEntry(prev == null ? null : Map.of(prev));
   }
 
   @override
   Future<void> backup(String op, String id, Map<String, Object?>? prev) async {
     _boundary();
+    final map = backups[op] ??= {};
+    if (map.containsKey(id)) return;
     writes.add('backup');
-    (backups[op] ??= {})[id] = prev == null ? null : Map.of(prev);
+    map[id] = prev == null ? null : Map.of(prev);
   }
 
   @override
-  Future<void> put(String id, Map<String, Object?> record) async {
+  Future<void> recordReconciliation(
+    String op,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord,
+  ) async {
     _boundary();
+    final map = reconciliations[op] ??= {};
+    if (map.containsKey(id)) return;
+    writes.add('reconcile:$id');
+    map[id] = {
+      'outcome': 'preservedNewerEdit',
+      'staged': Map.of(stagedRecord),
+    };
+  }
+
+  @override
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  }) async {
+    _boundary();
+    beforePut?.call(id);
+    if (!RestoreCoordinator.restoreRecordsEqual(target[id], expected)) {
+      writes.add('put:refused:$id');
+      return false;
+    }
     writes.add('put:$id');
     target[id] = Map.of(record);
+    return true;
   }
 }
 
@@ -432,6 +506,281 @@ void main() {
       _expectRestored(crashed, device);
     });
   });
+
+  group('atomic marker ownership and newer-edit preservation', () {
+    test('RestoreMarker accepts legacy 3-field JSON and validates progress',
+        () {
+      final legacy = RestoreMarker.fromJson({
+        'operationId': 'op-legacy',
+        'phase': 'committing',
+        'ids': [_a, _b],
+      });
+      expect(legacy.appliedIds, isEmpty);
+      expect(legacy.preservedIds, isEmpty);
+      expect(legacy.toJson().keys,
+          unorderedEquals(['operationId', 'phase', 'ids']));
+
+      final withProgress = legacy.withProgress(appliedIds: [_a]);
+      expect(
+        RestoreMarker.fromJson(withProgress.toJson()).appliedIds,
+        [_a],
+      );
+      expect(
+        () => RestoreMarker.fromJson({
+          'operationId': 'op',
+          'phase': 'committing',
+          'ids': [_a],
+          'appliedIds': [_a],
+          'preservedIds': [_a],
+        }),
+        throwsFormatException,
+      );
+    });
+
+    test('concurrent admission lets only one restore claim and finish',
+        () async {
+      final store = _Store(_device());
+      final bytesA = await _archive(sources: [ArchiveSource(_note(_e, 'A'))]);
+      final bytesB = await _archive(sources: [ArchiveSource(_note(_f, 'B'))]);
+      final approvedA = await _approve(bytesA);
+      final approvedB = await _approve(bytesB);
+
+      final bSawEmpty = Completer<void>();
+      final allowB = Completer<void>();
+      final aClaimed = Completer<void>();
+      final allowA = Completer<void>();
+      var readCount = 0;
+
+      final storeA = _HookStore(
+        store,
+        afterClaim: (_) async {
+          aClaimed.complete();
+          await allowA.future;
+        },
+      );
+      final storeB = _HookStore(
+        store,
+        onRead: (m) async {
+          if (readCount++ == 0) {
+            expect(m, isNull);
+            bSawEmpty.complete();
+            await allowB.future;
+          }
+        },
+      );
+
+      final futureB = RestoreCoordinator(storeB, random: Random(2)).restore(
+        () => ArchiveByteSource.bytes(bytesB),
+        approved: approvedB,
+        local: _View(store),
+      );
+      await bSawEmpty.future;
+      final futureA = RestoreCoordinator(storeA, random: Random(1)).restore(
+        () => ArchiveByteSource.bytes(bytesA),
+        approved: approvedA,
+        local: _View(store),
+      );
+      await aClaimed.future;
+      final markerA = RestoreMarker.fromJson(store.marker!);
+
+      allowB.complete();
+      await expectLater(futureB, throwsA(isA<RestoreRefused>()));
+      // B was refused cleanly without modifying A's marker or notes.
+      expect(RestoreMarker.fromJson(store.marker!).operationId,
+          markerA.operationId);
+      expect(store.target[_f], isNull);
+
+      allowA.complete();
+      final resultA = await futureA;
+      expect(resultA.operationId, markerA.operationId);
+      expect(resultA.written, [_e]);
+      expect(store.marker, isNull);
+      expect(store.target[_e]!['title'], 'A');
+    });
+
+    test('stale clear and transition cannot mutate another operation marker',
+        () async {
+      final store = _Store(_device());
+      const active = RestoreMarker(
+        operationId: 'active-op',
+        phase: RestorePhase.committing,
+        ids: ['id-1'],
+      );
+      expect(await store.claimMarker(active), isTrue);
+      expect(
+        await store.clearMarkerIfMatches(
+          const RestoreMarker(
+            operationId: 'other-op',
+            phase: RestorePhase.committing,
+            ids: ['id-1'],
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        await store.transitionMarker(
+          const RestoreMarker(
+            operationId: 'active-op',
+            phase: RestorePhase.staging,
+            ids: ['id-1'],
+          ),
+          active.withProgress(phase: RestorePhase.cleanup),
+        ),
+        isFalse,
+      );
+      expect(RestoreMarker.fromJson(store.marker!).operationId, 'active-op');
+    });
+
+    test('resume preserves newer edit after unrecorded put and never replays',
+        () async {
+      final device = _device();
+      final store = _Store(device);
+      const op = 'interrupted-unrecorded';
+      final firstStaged = RestoreCoordinator.restoreRecord(
+          ArchivedNote(_note(_b, 'B from archive'), null));
+      final secondStaged = RestoreCoordinator.restoreRecord(
+          ArchivedNote(_note(_e, 'E new'), null));
+      final originalB = Map<String, Object?>.of(device[_b]!);
+
+      final staging = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.staging,
+        ids: [_b, _e],
+      );
+      expect(await store.claimMarker(staging), isTrue);
+      await store.stage(op, _b, firstStaged);
+      await store.stage(op, _e, secondStaged);
+      expect(
+        await store.transitionMarker(
+          staging,
+          staging.withProgress(phase: RestorePhase.committing),
+        ),
+        isTrue,
+      );
+      await store.backup(op, _b, originalB);
+      expect(
+        await store.putIfMatches(_b, expected: originalB, record: firstStaged),
+        isTrue,
+      );
+      // Crash before marker progress recorded; another tab edits _b.
+      store.target[_b] = {
+        ..._note(_b, 'B newer unsynced edit').toPortable(),
+        'dirty': true,
+        'remoteProtected': false,
+        'writeRetry': false,
+        'serverVersion': 0,
+        'syncedSig': '',
+      };
+
+      final resumed = await RestoreCoordinator(store).resume();
+      expect(resumed, op);
+      expect(store.target[_b]!['title'], 'B newer unsynced edit');
+      expect(store.target[_b]!['dirty'], isTrue);
+      expect(store.target[_e]!['title'], 'E new');
+      expect(store.backups[op]![_b], originalB);
+      expect(store.reconciliations[op]![_b]!['outcome'], 'preservedNewerEdit');
+      expect(store.marker, isNull);
+      expect(store.staging, isEmpty);
+
+      // Repeat resume after another edit stays a no-op.
+      store.target[_b]!['title'] = 'B third edit';
+      expect(await RestoreCoordinator(store).resume(), isNull);
+      expect(store.target[_b]!['title'], 'B third edit');
+    });
+
+    test('concurrent edit before putIfMatches is preserved and recorded',
+        () async {
+      final device = _device();
+      final store = _Store(device);
+      const op = 'race-at-put';
+      final firstStaged = RestoreCoordinator.restoreRecord(
+          ArchivedNote(_note(_b, 'B from archive'), null));
+      final marker = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.committing,
+        ids: [_b],
+      );
+      expect(await store.claimMarker(marker), isTrue);
+      await store.stage(op, _b, firstStaged);
+      store.beforePut = (id) {
+        if (id == _b) {
+          store.target[_b] = {
+            ..._note(_b, 'B racing edit').toPortable(),
+            'dirty': true,
+            'remoteProtected': false,
+            'writeRetry': false,
+            'serverVersion': 0,
+            'syncedSig': '',
+          };
+        }
+      };
+
+      expect(await RestoreCoordinator(store).resume(), op);
+      expect(store.target[_b]!['title'], 'B racing edit');
+      expect(store.backups[op]![_b]!['title'], 'B on device');
+      expect(store.reconciliations[op]![_b]!['outcome'], 'preservedNewerEdit');
+      expect(store.marker, isNull);
+    });
+  });
+}
+
+class _HookStore implements RestoreStore {
+  _HookStore(this._inner, {this.onRead, this.afterClaim});
+  final _Store _inner;
+  final Future<void> Function(RestoreMarker?)? onRead;
+  final Future<void> Function(RestoreMarker)? afterClaim;
+
+  @override
+  Future<Map<String, Object?>?> current(String id) => _inner.current(id);
+  @override
+  Future<RestoreMarker?> readMarker() async {
+    final m = await _inner.readMarker();
+    await onRead?.call(m);
+    return m;
+  }
+
+  @override
+  Future<bool> claimMarker(RestoreMarker marker) async {
+    final claimed = await _inner.claimMarker(marker);
+    if (claimed) await afterClaim?.call(marker);
+    return claimed;
+  }
+
+  @override
+  Future<bool> transitionMarker(RestoreMarker expected, RestoreMarker next) =>
+      _inner.transitionMarker(expected, next);
+  @override
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected) =>
+      _inner.clearMarkerIfMatches(expected);
+  @override
+  Future<void> stage(String op, String id, Map<String, Object?> record) =>
+      _inner.stage(op, id, record);
+  @override
+  Future<Map<String, Object?>?> staged(String op, String id) =>
+      _inner.staged(op, id);
+  @override
+  Future<void> discardStaged(String op) => _inner.discardStaged(op);
+  @override
+  Future<BackupEntry?> readBackup(String op, String id) =>
+      _inner.readBackup(op, id);
+  @override
+  Future<void> backup(String op, String id, Map<String, Object?>? prev) =>
+      _inner.backup(op, id, prev);
+  @override
+  Future<void> recordReconciliation(
+    String op,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord,
+  ) =>
+      _inner.recordReconciliation(op, id, stagedRecord, observedRecord);
+  @override
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  }) =>
+      _inner.putIfMatches(id, expected: expected, record: record);
 }
 
 class _CancelAfterFirstStage implements RestoreStore {
@@ -444,18 +793,34 @@ class _CancelAfterFirstStage implements RestoreStore {
   Future<void> backup(String op, String id, Map<String, Object?>? prev) =>
       _inner.backup(op, id, prev);
   @override
-  Future<void> clearMarker() => _inner.clearMarker();
+  Future<bool> claimMarker(RestoreMarker marker) => _inner.claimMarker(marker);
+  @override
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected) =>
+      _inner.clearMarkerIfMatches(expected);
   @override
   Future<Map<String, Object?>?> current(String id) => _inner.current(id);
   @override
   Future<void> discardStaged(String op) => _inner.discardStaged(op);
   @override
-  Future<bool> hasBackup(String op, String id) => _inner.hasBackup(op, id);
+  Future<BackupEntry?> readBackup(String op, String id) =>
+      _inner.readBackup(op, id);
   @override
-  Future<void> put(String id, Map<String, Object?> record) =>
-      _inner.put(id, record);
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  }) =>
+      _inner.putIfMatches(id, expected: expected, record: record);
   @override
   Future<RestoreMarker?> readMarker() => _inner.readMarker();
+  @override
+  Future<void> recordReconciliation(
+    String op,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord,
+  ) =>
+      _inner.recordReconciliation(op, id, stagedRecord, observedRecord);
   @override
   Future<void> stage(String op, String id, Map<String, Object?> record) async {
     await _stageFn(op, id, record);
@@ -466,5 +831,6 @@ class _CancelAfterFirstStage implements RestoreStore {
   Future<Map<String, Object?>?> staged(String op, String id) =>
       _inner.staged(op, id);
   @override
-  Future<void> writeMarker(RestoreMarker marker) => _inner.writeMarker(marker);
+  Future<bool> transitionMarker(RestoreMarker expected, RestoreMarker next) =>
+      _inner.transitionMarker(expected, next);
 }

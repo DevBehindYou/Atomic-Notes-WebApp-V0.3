@@ -201,19 +201,32 @@ final class _CrashableStage implements RestoreStore {
   @override
   Future<RestoreMarker?> readMarker() => inner.readMarker();
   @override
-  Future<void> writeMarker(RestoreMarker marker) => inner.writeMarker(marker);
+  Future<bool> claimMarker(RestoreMarker marker) => inner.claimMarker(marker);
   @override
-  Future<void> clearMarker() => inner.clearMarker();
+  Future<bool> transitionMarker(RestoreMarker expected, RestoreMarker next) =>
+      inner.transitionMarker(expected, next);
+  @override
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected) =>
+      inner.clearMarkerIfMatches(expected);
   @override
   Future<Map<String, Object?>?> staged(String op, String id) =>
       inner.staged(op, id);
   @override
   Future<void> discardStaged(String op) => inner.discardStaged(op);
   @override
-  Future<bool> hasBackup(String op, String id) => inner.hasBackup(op, id);
+  Future<BackupEntry?> readBackup(String op, String id) =>
+      inner.readBackup(op, id);
   @override
   Future<void> backup(String op, String id, Map<String, Object?>? prev) =>
       inner.backup(op, id, prev);
+  @override
+  Future<void> recordReconciliation(
+    String op,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord,
+  ) =>
+      inner.recordReconciliation(op, id, stagedRecord, observedRecord);
 
   @override
   Future<void> stage(String op, String id, Map<String, Object?> record) async {
@@ -225,12 +238,20 @@ final class _CrashableStage implements RestoreStore {
   }
 
   @override
-  Future<void> put(String id, Map<String, Object?> record) async {
-    await inner.put(id, record);
-    _puts++;
-    if (crashAfterPutAt != null && _puts == crashAfterPutAt) {
-      throw const _SimulatedCrash();
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  }) async {
+    final wrote =
+        await inner.putIfMatches(id, expected: expected, record: record);
+    if (wrote) {
+      _puts++;
+      if (crashAfterPutAt != null && _puts == crashAfterPutAt) {
+        throw const _SimulatedCrash();
+      }
     }
+    return wrote;
   }
 }
 

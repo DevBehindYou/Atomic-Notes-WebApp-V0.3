@@ -78,6 +78,8 @@ final class BrowserRestoreStageStore implements RestoreStore {
   static const _markerKey = 'restore/marker/v1';
   static String _stageKey(String op) => 'restore/stage/$op';
   static String _backupKey(String op) => 'restore/backup/$op';
+  static String _reconcileKey(String op) => 'restore/reconcile/$op';
+  static const _maxCasRetries = 5;
 
   final ProfileStore profileStore;
   final BrowserRecordBoundary _boundary;
@@ -211,21 +213,54 @@ final class BrowserRestoreStageStore implements RestoreStore {
   }
 
   @override
-  Future<void> writeMarker(RestoreMarker marker) async {
+  Future<bool> claimMarker(RestoreMarker marker) async {
     _checkOwner();
-    await _fence.commitBatch(
-      expected: _stageContext,
-      puts: {_markerKey: jsonEncode(marker.toJson())},
-    );
+    try {
+      await _fence.compareAndCommit(
+        expected: _stageContext,
+        expectedRecords: const {_markerKey: null},
+        puts: {_markerKey: jsonEncode(marker.toJson())},
+      );
+      return true;
+    } on BrowserRecordException catch (error) {
+      if (error.code == BrowserRecordFailure.preimageMismatch) return false;
+      rethrow;
+    }
   }
 
   @override
-  Future<void> clearMarker() async {
+  Future<bool> transitionMarker(
+    RestoreMarker expected,
+    RestoreMarker next,
+  ) async {
     _checkOwner();
-    await _fence.commitBatch(
-      expected: _stageContext,
-      deletes: {_markerKey},
-    );
+    try {
+      await _fence.compareAndCommit(
+        expected: _stageContext,
+        expectedRecords: {_markerKey: jsonEncode(expected.toJson())},
+        puts: {_markerKey: jsonEncode(next.toJson())},
+      );
+      return true;
+    } on BrowserRecordException catch (error) {
+      if (error.code == BrowserRecordFailure.preimageMismatch) return false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected) async {
+    _checkOwner();
+    try {
+      await _fence.compareAndCommit(
+        expected: _stageContext,
+        expectedRecords: {_markerKey: jsonEncode(expected.toJson())},
+        deletes: const {_markerKey},
+      );
+      return true;
+    } on BrowserRecordException catch (error) {
+      if (error.code == BrowserRecordFailure.preimageMismatch) return false;
+      rethrow;
+    }
   }
 
   @override
@@ -236,15 +271,25 @@ final class BrowserRestoreStageStore implements RestoreStore {
   ) async {
     _checkOwner();
     final key = _stageKey(operationId);
-    final records = await _fence.readSnapshot(_stageContext);
-    final before = records[key];
-    final map = _decodeMap(before);
-    map[id] = record;
-    await _fence.compareAndCommit(
-      expected: _stageContext,
-      expectedRecords: {key: before},
-      puts: {key: jsonEncode(map)},
-    );
+    for (var attempt = 0; attempt < _maxCasRetries; attempt++) {
+      final records = await _fence.readSnapshot(_stageContext);
+      final before = records[key];
+      final map = _decodeMap(before);
+      map[id] = record;
+      try {
+        await _fence.compareAndCommit(
+          expected: _stageContext,
+          expectedRecords: {key: before},
+          puts: {key: jsonEncode(map)},
+        );
+        return;
+      } on BrowserRecordException catch (error) {
+        if (error.code != BrowserRecordFailure.preimageMismatch ||
+            attempt == _maxCasRetries - 1) {
+          rethrow;
+        }
+      }
+    }
   }
 
   @override
@@ -271,12 +316,19 @@ final class BrowserRestoreStageStore implements RestoreStore {
   }
 
   @override
-  Future<bool> hasBackup(String operationId, String id) async {
+  Future<BackupEntry?> readBackup(String operationId, String id) async {
     _checkOwner();
     final records = await _fence.readSnapshot(_stageContext);
     final raw = records[_backupKey(operationId)];
-    if (raw == null) return false;
-    return _decodeMap(raw).containsKey(id);
+    if (raw == null) return null;
+    final map = _decodeMap(raw);
+    if (!map.containsKey(id)) return null;
+    final value = map[id];
+    if (value == null) return const BackupEntry(null);
+    if (value is! Map) {
+      throw const BrowserRecordException(BrowserRecordFailure.invalidRecord);
+    }
+    return BackupEntry(value.cast<String, Object?>());
   }
 
   @override
@@ -287,15 +339,84 @@ final class BrowserRestoreStageStore implements RestoreStore {
   ) async {
     _checkOwner();
     final key = _backupKey(operationId);
+    for (var attempt = 0; attempt < _maxCasRetries; attempt++) {
+      final records = await _fence.readSnapshot(_stageContext);
+      final before = records[key];
+      final map = _decodeMap(before);
+      // Write-once per (operationId, id): preserve the original snapshot.
+      if (map.containsKey(id)) return;
+      map[id] = previous;
+      try {
+        await _fence.compareAndCommit(
+          expected: _stageContext,
+          expectedRecords: {key: before},
+          puts: {key: jsonEncode(map)},
+        );
+        return;
+      } on BrowserRecordException catch (error) {
+        if (error.code != BrowserRecordFailure.preimageMismatch ||
+            attempt == _maxCasRetries - 1) {
+          rethrow;
+        }
+      }
+    }
+  }
+
+  @override
+  Future<void> recordReconciliation(
+    String operationId,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord,
+  ) async {
+    _checkOwner();
+    final key = _reconcileKey(operationId);
+    final observedBytes =
+        utf8.encode(RestoreCoordinator.canonicalRecordJson(observedRecord));
+    final observedSha256 = const DartSha256()
+        .hashSync(observedBytes)
+        .bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    for (var attempt = 0; attempt < _maxCasRetries; attempt++) {
+      final records = await _fence.readSnapshot(_stageContext);
+      final before = records[key];
+      final map = _decodeMap(before);
+      if (map.containsKey(id)) return;
+      map[id] = {
+        'outcome': 'preservedNewerEdit',
+        'staged': stagedRecord,
+        'observedSha256': observedSha256,
+      };
+      try {
+        await _fence.compareAndCommit(
+          expected: _stageContext,
+          expectedRecords: {key: before},
+          puts: {key: jsonEncode(map)},
+        );
+        return;
+      } on BrowserRecordException catch (error) {
+        if (error.code != BrowserRecordFailure.preimageMismatch ||
+            attempt == _maxCasRetries - 1) {
+          rethrow;
+        }
+      }
+    }
+  }
+
+  /// Reads reconciliation records saved when resume preserved newer edits.
+  Future<Map<String, Map<String, Object?>>?> readReconciliations(
+    String operationId,
+  ) async {
+    _checkOwner();
     final records = await _fence.readSnapshot(_stageContext);
-    final before = records[key];
-    final map = _decodeMap(before);
-    map[id] = previous;
-    await _fence.compareAndCommit(
-      expected: _stageContext,
-      expectedRecords: {key: before},
-      puts: {key: jsonEncode(map)},
-    );
+    final raw = records[_reconcileKey(operationId)];
+    if (raw == null) return null;
+    final map = _decodeMap(raw);
+    return {
+      for (final entry in map.entries)
+        entry.key: (entry.value as Map).cast<String, Object?>(),
+    };
   }
 
   /// Reads the backed-up previous records kept for [operationId].
@@ -315,29 +436,51 @@ final class BrowserRestoreStageStore implements RestoreStore {
     };
   }
 
-  /// Removes stored backups for [operationId] once the caller confirms recovery.
+  /// Removes stored backups and reconciliation entries for [operationId] once
+  /// the caller confirms recovery.
   Future<void> deleteBackups(String operationId) async {
     _checkOwner();
     await _fence.commitBatch(
       expected: _stageContext,
-      deletes: {_backupKey(operationId)},
+      deletes: {_backupKey(operationId), _reconcileKey(operationId)},
     );
   }
 
   @override
-  Future<void> put(String id, Map<String, Object?> record) async {
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  }) async {
     _checkOwner();
-    final before = await profileStore.read();
-    if (before.push != null) {
-      throw const RestoreRefused(
-        'Pending cloud edits exist. Settle them before restoring.',
-      );
-    }
     final note = _profileNoteFromRecord(record);
     if (note.id != id) {
       throw const RestoreRefused('Restore record id mismatch.');
     }
-    await profileStore.commit(before, [note]);
+    for (var attempt = 0; attempt < _maxCasRetries; attempt++) {
+      final before = await profileStore.read();
+      if (before.push != null) {
+        throw const RestoreRefused(
+          'Pending cloud edits exist. Settle them before restoring.',
+        );
+      }
+      final existing = before.notes[id];
+      final existingRecord =
+          existing == null ? null : _profileLocalRecord(existing);
+      if (!RestoreCoordinator.restoreRecordsEqual(existingRecord, expected)) {
+        return false;
+      }
+      try {
+        await profileStore.commit(before, [note]);
+        return true;
+      } on BrowserRecordException catch (error) {
+        if (error.code != BrowserRecordFailure.preimageMismatch ||
+            attempt == _maxCasRetries - 1) {
+          rethrow;
+        }
+      }
+    }
+    return false;
   }
 
   void close() => _boundary.close();
