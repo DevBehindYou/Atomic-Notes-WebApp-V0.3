@@ -214,6 +214,14 @@ final class _CrashableStage implements RestoreStore {
   @override
   Future<void> discardStaged(String op) => inner.discardStaged(op);
   @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String op,
+    Future<T> Function() action,
+  ) =>
+      inner.withStagingLock(op, action);
+  @override
+  Future<void> discardBackups(String op) => inner.discardBackups(op);
+  @override
   Future<BackupEntry?> readBackup(String op, String id) =>
       inner.readBackup(op, id);
   @override
@@ -224,9 +232,16 @@ final class _CrashableStage implements RestoreStore {
     String op,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  ) =>
-      inner.recordReconciliation(op, id, stagedRecord, observedRecord);
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) =>
+      inner.recordReconciliation(
+        op,
+        id,
+        stagedRecord,
+        observedRecord,
+        outcome: outcome,
+      );
 
   @override
   Future<void> stage(String op, String id, Map<String, Object?> record) async {

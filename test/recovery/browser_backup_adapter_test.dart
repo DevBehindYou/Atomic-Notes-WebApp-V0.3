@@ -672,6 +672,8 @@ void main() {
       expect(await stageA.claimMarker(staging), isTrue);
       await stageA.stage(op, id1, row(id1, 'restored 1'));
       await stageA.stage(op, id2, row(id2, 'restored 2'));
+      await stageA.backup(op, id1, await stageA.current(id1));
+      await stageA.backup(op, id2, await stageA.current(id2));
       expect(
         await stageA.transitionMarker(
           staging,
@@ -698,13 +700,284 @@ void main() {
       tabB.close();
     }
   });
+
+  test(
+      'late-note edit after committing starts preserves edit and original backup',
+      () async {
+    final owner = 'c34-test-late-note-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final tabA = await ProfileStore.open(ctx);
+    final tabB = await ProfileStore.open(ctx);
+    final stageA = await BrowserRestoreStageStore.open(
+      profileStore: tabA,
+      expectedOwner: owner,
+    );
+    final id1 = _uuid(401);
+    final id2 = _uuid(402);
+    ProfileNote note(String id, String body) => ProfileNote(
+          id: id,
+          createdAt: _ts,
+          updatedAt: _ts,
+          body: body,
+          dirty: true,
+        );
+    try {
+      await tabA.commit(
+        await tabA.read(),
+        [note(id1, 'orig 1'), note(id2, 'orig 2')],
+      );
+      final target = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: id1,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'arch 1',
+            ),
+          ),
+          ArchiveSource(
+            PortableNote(
+              id: id2,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'arch 2',
+            ),
+          ),
+        ],
+      );
+      final bytes = target.committed!;
+      final adapterA = BrowserBackupAdapter(
+        store: tabA,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stageA,
+          beforePut: (id) async {
+            if (id == id2) {
+              // After committing marker is durable and note 1 applied, edit
+              // note 2 from another tab and interrupt the original restore.
+              await tabB.commit(
+                await tabB.read(),
+                [note(id2, 'newer unsynced 2')],
+              );
+              throw StateError('simulated crash before note 2 commit');
+            }
+          },
+        ),
+      );
+      final approved = await adapterA.inspect(ArchiveByteSource.bytes(bytes));
+      await expectLater(
+        adapterA.restore(
+          () => ArchiveByteSource.bytes(bytes),
+          approved: approved,
+          choices: {
+            id1: ConflictChoice.useArchive,
+            id2: ConflictChoice.useArchive,
+          },
+        ),
+        throwsStateError,
+      );
+      final op = (await stageA.readMarker())!.operationId;
+      final resumed =
+          await BrowserBackupAdapter(store: tabB, expectedOwner: owner)
+              .resume();
+      expect(resumed, op);
+      final notes = (await tabB.read()).notes;
+      expect(notes[id1]?.body, 'arch 1');
+      expect(notes[id2]?.body, 'newer unsynced 2');
+      expect(notes[id2]?.dirty, isTrue);
+      expect(await stageA.readMarker(), isNull);
+      final backups = await stageA.readBackups(op);
+      expect(backups?[id2]?['body'], 'orig 2');
+      final reconciliations = await stageA.readReconciliations(op);
+      expect(reconciliations?[id2]?['outcome'], 'preservedNewerEdit');
+      expect((reconciliations?[id2]?['staged'] as Map)['body'], 'arch 2');
+    } finally {
+      stageA.close();
+      tabA.close();
+      tabB.close();
+    }
+  });
+
+  test('legacy committing marker missing baseline preserves existing note',
+      () async {
+    final owner = 'c34-test-nobaseline-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final tab = await ProfileStore.open(ctx);
+    final stage = await BrowserRestoreStageStore.open(
+      profileStore: tab,
+      expectedOwner: owner,
+    );
+    const op = 'missing-baseline-op';
+    final id1 = _uuid(501);
+    final id2 = _uuid(502);
+    Map<String, Object?> row(String id, String body) =>
+        RestoreCoordinator.restoreRecord(
+          ArchivedNote(
+            PortableNote(id: id, createdAt: _ts, updatedAt: _ts, body: body),
+            null,
+          ),
+        );
+    try {
+      await tab.commit(await tab.read(), [
+        ProfileNote(
+          id: id2,
+          createdAt: _ts,
+          updatedAt: _ts,
+          body: 'device edit without baseline',
+          dirty: true,
+        ),
+      ]);
+      final staging = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.staging,
+        ids: [id1, id2],
+      );
+      expect(await stage.claimMarker(staging), isTrue);
+      await stage.stage(op, id1, row(id1, 'arch new 1'));
+      await stage.stage(op, id2, row(id2, 'arch overwrite 2'));
+      expect(
+        await stage.transitionMarker(
+          staging,
+          staging.withProgress(phase: RestorePhase.committing),
+        ),
+        isTrue,
+      );
+
+      final resumed =
+          await BrowserBackupAdapter(store: tab, expectedOwner: owner).resume();
+      expect(resumed, op);
+      final notes = (await tab.read()).notes;
+      expect(notes[id1]?.body, 'arch new 1');
+      expect(notes[id2]?.body, 'device edit without baseline');
+      expect(notes[id2]?.dirty, isTrue);
+      expect(await stage.readMarker(), isNull);
+      final reconciliations = await stage.readReconciliations(op);
+      expect(reconciliations?[id2]?['outcome'], 'preservedMissingBaseline');
+    } finally {
+      stage.close();
+      tab.close();
+    }
+  });
+
+  test(
+      'active staging lock blocks resume discard and recovers after interruption',
+      () async {
+    final owner = 'c34-test-stagelock-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final tabA = await ProfileStore.open(ctx);
+    final tabB = await ProfileStore.open(ctx);
+    final stageA = await BrowserRestoreStageStore.open(
+      profileStore: tabA,
+      expectedOwner: owner,
+    );
+    final pausedInStaging = Completer<void>();
+    final releaseA = Completer<void>();
+    final id1 = _uuid(601);
+    try {
+      final target = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: id1,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'staged 1',
+            ),
+          ),
+        ],
+      );
+      final bytes = target.committed!;
+      final adapterA = BrowserBackupAdapter(
+        store: tabA,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stageA,
+          onStage: (id) async {
+            if (id == id1 && !pausedInStaging.isCompleted) {
+              pausedInStaging.complete();
+              await releaseA.future;
+            }
+          },
+        ),
+      );
+      final approved = await adapterA.inspect(ArchiveByteSource.bytes(bytes));
+      final runA = adapterA.restore(
+        () => ArchiveByteSource.bytes(bytes),
+        approved: approved,
+      );
+      await pausedInStaging.future.timeout(const Duration(seconds: 10));
+      final markerBefore = await stageA.readMarker();
+      expect(markerBefore?.phase, RestorePhase.staging);
+
+      // Second tab cannot silently discard active staging.
+      await expectLater(
+        BrowserBackupAdapter(store: tabB, expectedOwner: owner).resume(),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(
+        (await stageA.readMarker())?.operationId,
+        markerBefore!.operationId,
+      );
+      expect(await stageA.staged(markerBefore.operationId, id1), isNotNull);
+
+      releaseA.complete();
+      final result = await runA.timeout(const Duration(seconds: 10));
+      expect(result.written.single, id1);
+      expect(await stageA.readMarker(), isNull);
+      expect((await tabA.read()).notes[id1]?.body, 'staged 1');
+
+      // Abandoned staging (lock released after simulated crash) recovers cleanly.
+      final abandoned = BrowserBackupAdapter(
+        store: tabA,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stageA,
+          onStage: (_) async => throw StateError('simulated crash in staging'),
+        ),
+      );
+      await expectLater(
+        abandoned.restore(
+          () => ArchiveByteSource.bytes(bytes),
+          approved: await abandoned.inspect(ArchiveByteSource.bytes(bytes)),
+        ),
+        throwsStateError,
+      );
+      expect((await stageA.readMarker())?.phase, RestorePhase.staging);
+      expect(
+        await BrowserBackupAdapter(store: tabB, expectedOwner: owner).resume(),
+        isNull,
+      );
+      expect(await stageA.readMarker(), isNull);
+    } finally {
+      if (!releaseA.isCompleted) releaseA.complete();
+      stageA.close();
+      tabA.close();
+      tabB.close();
+    }
+  });
 }
 
 final class _ObservedStage implements RestoreStore {
-  _ObservedStage(this.inner, {this.onRead, this.afterClaim});
+  _ObservedStage(
+    this.inner, {
+    this.onRead,
+    this.afterClaim,
+    this.onStage,
+    this.beforePut,
+  });
   final RestoreStore inner;
   final Future<void> Function(RestoreMarker?)? onRead;
   final Future<void> Function(RestoreMarker)? afterClaim;
+  final Future<void> Function(String id)? onStage;
+  final Future<void> Function(String id)? beforePut;
 
   @override
   Future<RestoreMarker?> readMarker() async {
@@ -727,15 +1000,26 @@ final class _ObservedStage implements RestoreStore {
   Future<bool> clearMarkerIfMatches(RestoreMarker expected) =>
       inner.clearMarkerIfMatches(expected);
   @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String op,
+    Future<T> Function() action,
+  ) =>
+      inner.withStagingLock(op, action);
+  @override
   Future<Map<String, Object?>?> current(String id) => inner.current(id);
   @override
-  Future<void> stage(String op, String id, Map<String, Object?> row) =>
-      inner.stage(op, id, row);
+  Future<void> stage(String op, String id, Map<String, Object?> row) async {
+    await inner.stage(op, id, row);
+    await onStage?.call(id);
+  }
+
   @override
   Future<Map<String, Object?>?> staged(String op, String id) =>
       inner.staged(op, id);
   @override
   Future<void> discardStaged(String op) => inner.discardStaged(op);
+  @override
+  Future<void> discardBackups(String op) => inner.discardBackups(op);
   @override
   Future<BackupEntry?> readBackup(String op, String id) =>
       inner.readBackup(op, id);
@@ -747,14 +1031,23 @@ final class _ObservedStage implements RestoreStore {
     String op,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  ) =>
-      inner.recordReconciliation(op, id, stagedRecord, observedRecord);
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) =>
+      inner.recordReconciliation(
+        op,
+        id,
+        stagedRecord,
+        observedRecord,
+        outcome: outcome,
+      );
   @override
   Future<bool> putIfMatches(
     String id, {
     required Map<String, Object?>? expected,
     required Map<String, Object?> record,
-  }) =>
-      inner.putIfMatches(id, expected: expected, record: record);
+  }) async {
+    await beforePut?.call(id);
+    return inner.putIfMatches(id, expected: expected, record: record);
+  }
 }

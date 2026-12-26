@@ -80,6 +80,7 @@ class _Store implements RestoreStore {
   int calls = 0;
   int? failAt;
   final writes = <String>[];
+  final activeLocks = <String>{};
   Future<void> Function(RestoreMarker?)? onReadMarker;
   Future<void> Function(RestoreMarker)? afterClaimMarker;
   void Function(String id)? beforePut;
@@ -167,10 +168,35 @@ class _Store implements RestoreStore {
   }
 
   @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String op,
+    Future<T> Function() action,
+  ) async {
+    _boundary();
+    if (activeLocks.contains(op)) {
+      return StagingLockResult<T>.busy();
+    }
+    activeLocks.add(op);
+    try {
+      return StagingLockResult<T>.acquired(await action());
+    } finally {
+      activeLocks.remove(op);
+    }
+  }
+
+  @override
   Future<void> discardStaged(String op) async {
     _boundary();
     writes.add('discardStaged');
     staging.remove(op);
+  }
+
+  @override
+  Future<void> discardBackups(String op) async {
+    _boundary();
+    writes.add('discardBackups');
+    backups.remove(op);
+    reconciliations.remove(op);
   }
 
   @override
@@ -196,14 +222,15 @@ class _Store implements RestoreStore {
     String op,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  ) async {
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) async {
     _boundary();
     final map = reconciliations[op] ??= {};
     if (map.containsKey(id)) return;
     writes.add('reconcile:$id');
     map[id] = {
-      'outcome': 'preservedNewerEdit',
+      'outcome': outcome,
       'staged': Map.of(stagedRecord),
     };
   }
@@ -702,6 +729,7 @@ void main() {
       );
       expect(await store.claimMarker(marker), isTrue);
       await store.stage(op, _b, firstStaged);
+      await store.backup(op, _b, device[_b]);
       store.beforePut = (id) {
         if (id == _b) {
           store.target[_b] = {
@@ -720,6 +748,120 @@ void main() {
       expect(store.backups[op]![_b]!['title'], 'B on device');
       expect(store.reconciliations[op]![_b]!['outcome'], 'preservedNewerEdit');
       expect(store.marker, isNull);
+    });
+
+    test(
+        'late-note edit after committing starts keeps edit and original backup',
+        () async {
+      final device = _device();
+      final store = _Store(device);
+      final bytes = await _archive(sources: [
+        ArchiveSource(_note(_b, 'B archive')),
+        ArchiveSource(_note(_c, 'C archive')),
+      ]);
+      final approved = await _approve(bytes);
+      var interrupted = false;
+      store.beforePut = (id) {
+        if (id == _c && !interrupted) {
+          interrupted = true;
+          store.target[_c] = {
+            ..._note(_c, 'C newer unsynced').toPortable(),
+            'dirty': true,
+            'remoteProtected': false,
+            'writeRetry': false,
+            'serverVersion': 0,
+            'syncedSig': '',
+          };
+          throw const _Crash();
+        }
+      };
+      await expectLater(
+        RestoreCoordinator(store).restore(
+          () => ArchiveByteSource.bytes(bytes),
+          approved: approved,
+          local: _View(store),
+          choices: {
+            _b: ConflictChoice.useArchive,
+            _c: ConflictChoice.useArchive,
+          },
+        ),
+        throwsA(isA<_Crash>()),
+      );
+      final op = RestoreMarker.fromJson(store.marker!).operationId;
+      expect(await RestoreCoordinator(store).resume(), op);
+      expect(store.target[_b]!['title'], 'B archive');
+      expect(store.target[_c]!['title'], 'C newer unsynced');
+      expect(store.target[_c]!['dirty'], isTrue);
+      expect(store.backups[op]![_c]!['title'], 'C on device');
+      expect(store.reconciliations[op]![_c]!['outcome'], 'preservedNewerEdit');
+      expect(store.marker, isNull);
+    });
+
+    test('missing backup baseline on existing note never overwrites on resume',
+        () async {
+      final device = _device();
+      final store = _Store(device);
+      const op = 'missing-baseline';
+      final marker = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.committing,
+        ids: [_e, _b],
+      );
+      expect(await store.claimMarker(marker), isTrue);
+      await store.stage(
+        op,
+        _e,
+        RestoreCoordinator.restoreRecord(
+            ArchivedNote(_note(_e, 'E new'), null)),
+      );
+      await store.stage(
+        op,
+        _b,
+        RestoreCoordinator.restoreRecord(
+          ArchivedNote(_note(_b, 'B archive'), null),
+        ),
+      );
+
+      expect(await RestoreCoordinator(store).resume(), op);
+      expect(store.target[_e]!['title'], 'E new');
+      expect(store.target[_b]!['title'], 'B on device');
+      expect(
+        store.reconciliations[op]![_b]!['outcome'],
+        'preservedMissingBaseline',
+      );
+      expect(store.marker, isNull);
+    });
+
+    test('resume refuses active staging lock and clears abandoned staging',
+        () async {
+      final store = _Store(_device());
+      const op = 'active-staging-op';
+      final marker = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.staging,
+        ids: [_e],
+      );
+      expect(await store.claimMarker(marker), isTrue);
+      await store.stage(
+        op,
+        _e,
+        RestoreCoordinator.restoreRecord(ArchivedNote(_note(_e, 'E'), null)),
+      );
+      await store.backup(op, _e, null);
+      store.activeLocks.add(op);
+      await expectLater(
+        RestoreCoordinator(store).resume(),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(store.marker, isNotNull);
+      expect(store.staging[op]?[_e], isNotNull);
+      expect(store.backups[op]?.containsKey(_e), isTrue);
+
+      store.activeLocks.remove(op);
+      expect(await RestoreCoordinator(store).resume(), isNull);
+      expect(store.marker, isNull);
+      expect(store.staging, isEmpty);
+      expect(store.backups, isEmpty);
     });
   });
 }
@@ -759,7 +901,15 @@ class _HookStore implements RestoreStore {
   Future<Map<String, Object?>?> staged(String op, String id) =>
       _inner.staged(op, id);
   @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String op,
+    Future<T> Function() action,
+  ) =>
+      _inner.withStagingLock(op, action);
+  @override
   Future<void> discardStaged(String op) => _inner.discardStaged(op);
+  @override
+  Future<void> discardBackups(String op) => _inner.discardBackups(op);
   @override
   Future<BackupEntry?> readBackup(String op, String id) =>
       _inner.readBackup(op, id);
@@ -771,9 +921,16 @@ class _HookStore implements RestoreStore {
     String op,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  ) =>
-      _inner.recordReconciliation(op, id, stagedRecord, observedRecord);
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) =>
+      _inner.recordReconciliation(
+        op,
+        id,
+        stagedRecord,
+        observedRecord,
+        outcome: outcome,
+      );
   @override
   Future<bool> putIfMatches(
     String id, {
@@ -800,7 +957,15 @@ class _CancelAfterFirstStage implements RestoreStore {
   @override
   Future<Map<String, Object?>?> current(String id) => _inner.current(id);
   @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String op,
+    Future<T> Function() action,
+  ) =>
+      _inner.withStagingLock(op, action);
+  @override
   Future<void> discardStaged(String op) => _inner.discardStaged(op);
+  @override
+  Future<void> discardBackups(String op) => _inner.discardBackups(op);
   @override
   Future<BackupEntry?> readBackup(String op, String id) =>
       _inner.readBackup(op, id);
@@ -818,9 +983,16 @@ class _CancelAfterFirstStage implements RestoreStore {
     String op,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  ) =>
-      _inner.recordReconciliation(op, id, stagedRecord, observedRecord);
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) =>
+      _inner.recordReconciliation(
+        op,
+        id,
+        stagedRecord,
+        observedRecord,
+        outcome: outcome,
+      );
   @override
   Future<void> stage(String op, String id, Map<String, Object?> record) async {
     await _stageFn(op, id, record);

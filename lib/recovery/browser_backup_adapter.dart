@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:js_interop';
 import 'dart:math';
 
 import 'package:cryptography/dart.dart';
@@ -9,6 +11,24 @@ import 'archive_manifest.dart';
 import 'export_writer.dart';
 import 'import_validator.dart';
 import 'restore_coordinator.dart';
+
+@JS('navigator.locks')
+external _WebLocks? get _webLocks;
+
+extension type _WebLocks(JSObject _) implements JSObject {
+  external JSPromise<JSAny?> request(
+    JSString name,
+    _WebLockOptions options,
+    JSFunction callback,
+  );
+}
+
+extension type _WebLockOptions._(JSObject _) implements JSObject {
+  external factory _WebLockOptions({
+    JSString mode,
+    JSBoolean ifAvailable,
+  });
+}
 
 /// Converts a Web [ProfileNote] into the portable archive representation.
 PortableNote portableNoteFromProfile(ProfileNote note) => PortableNote(
@@ -264,6 +284,69 @@ final class BrowserRestoreStageStore implements RestoreStore {
   }
 
   @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String operationId,
+    Future<T> Function() action,
+  ) async {
+    _checkOwner();
+    final locks = _webLocks;
+    if (locks == null) {
+      throw const RestoreRefused(
+        'Staging lock is unavailable in this browser context.',
+      );
+    }
+    final lockName = '${databaseName(expectedOwner)}:staging:$operationId';
+    final done = Completer<StagingLockResult<T>>();
+    final promise = locks.request(
+      lockName.toJS,
+      _WebLockOptions(mode: 'exclusive'.toJS, ifAvailable: true.toJS),
+      ((JSAny? lock) {
+        if (lock == null) {
+          if (!done.isCompleted) {
+            done.complete(StagingLockResult<T>.busy());
+          }
+          return Future<void>.value().toJS;
+        }
+        final hold = Completer<void>();
+        () async {
+          try {
+            final value = await action();
+            if (!done.isCompleted) {
+              done.complete(StagingLockResult<T>.acquired(value));
+            }
+          } catch (error, stackTrace) {
+            if (!done.isCompleted) {
+              done.completeError(error, stackTrace);
+            }
+          } finally {
+            if (!hold.isCompleted) hold.complete();
+          }
+        }();
+        return hold.future.toJS;
+      }).toJS,
+    );
+    promise.toDart.catchError((Object error, StackTrace stackTrace) {
+      if (!done.isCompleted) {
+        done.completeError(error, stackTrace);
+      }
+      return null;
+    });
+    try {
+      final result = await done.future;
+      await promise.toDart;
+      return result;
+    } catch (_) {
+      try {
+        await promise.toDart;
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> discardBackups(String operationId) => deleteBackups(operationId);
+
+  @override
   Future<void> stage(
     String operationId,
     String id,
@@ -367,8 +450,9 @@ final class BrowserRestoreStageStore implements RestoreStore {
     String operationId,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  ) async {
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) async {
     _checkOwner();
     final key = _reconcileKey(operationId);
     final observedBytes =
@@ -384,7 +468,7 @@ final class BrowserRestoreStageStore implements RestoreStore {
       final map = _decodeMap(before);
       if (map.containsKey(id)) return;
       map[id] = {
-        'outcome': 'preservedNewerEdit',
+        'outcome': outcome,
         'staged': stagedRecord,
         'observedSha256': observedSha256,
       };

@@ -21,6 +21,18 @@ class BackupEntry {
   final Map<String, Object?>? previous;
 }
 
+/// Outcome of attempting to acquire an exclusive non-blocking staging lock.
+/// Uses an explicit [acquired] bit so nullable `T` results remain unambiguous.
+class StagingLockResult<T> {
+  const StagingLockResult.acquired(this.value) : acquired = true;
+  const StagingLockResult.busy()
+      : acquired = false,
+        value = null;
+
+  final bool acquired;
+  final T? value;
+}
+
 /// The durable record of a restore in progress. It is written before the first
 /// change to the target, so a restart/reload can finish or undo the restore.
 ///
@@ -146,6 +158,15 @@ abstract class RestoreStore {
   /// Returns `true` when cleared, `false` on mismatch.
   Future<bool> clearMarkerIfMatches(RestoreMarker expected);
 
+  /// Acquires an exclusive non-blocking lock scoped to [operationId] while
+  /// staging, transitioning out of `staging`, or aborting an abandoned
+  /// `staging` marker. Returns `StagingLockResult.busy()` without running
+  /// [action] when another live owner holds the lock.
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String operationId,
+    Future<T> Function() action,
+  );
+
   /// Staged copies live apart from the target until commit.
   Future<void> stage(
     String operationId,
@@ -154,6 +175,9 @@ abstract class RestoreStore {
   );
   Future<Map<String, Object?>?> staged(String operationId, String id);
   Future<void> discardStaged(String operationId);
+
+  /// Removes pre-commit backup entries written for an aborted `staging` op.
+  Future<void> discardBackups(String operationId);
 
   /// Returns `null` when no backup was recorded yet for ([operationId], [id]),
   /// `BackupEntry(null)` when the note did not exist prior to restore, or
@@ -170,13 +194,15 @@ abstract class RestoreStore {
   );
 
   /// Records durable reconciliation evidence when resume detects a newer
-  /// target edit and preserves it instead of overwriting with [stagedRecord].
+  /// target edit or missing baseline and preserves the device record instead
+  /// of overwriting with [stagedRecord].
   Future<void> recordReconciliation(
     String operationId,
     String id,
     Map<String, Object?> stagedRecord,
-    Map<String, Object?> observedRecord,
-  );
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  });
 
   /// Atomically replaces the target's record for [id] with [record] only if
   /// the current target record matches [expected] (`null` means absent).
@@ -334,37 +360,60 @@ class RestoreCoordinator {
       phase: RestorePhase.staging,
       ids: ids,
     );
-    // Atomic admission: only one operation may claim the marker.
-    if (!await store.claimMarker(stagingMarker)) {
+    // Hold an exclusive staging lock from claim through transition into
+    // `committing` so another tab calling `resume()` cannot discard an
+    // actively staged operation.
+    final locked = await store.withStagingLock<RestoreMarker?>(
+      operationId,
+      () async {
+        // Atomic admission: only one operation may claim the marker.
+        if (!await store.claimMarker(stagingMarker)) {
+          throw const RestoreRefused(
+            'An earlier restore has not finished. Finish it before starting another.',
+          );
+        }
+        try {
+          for (final id in ids) {
+            if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
+            await store.stage(
+              operationId,
+              id,
+              restoreRecord(plannedById[id]!),
+            );
+            // Capture the write-once pre-restore baseline for every target
+            // BEFORE entering `committing`, so a late-note edit during commit
+            // can never become its own baseline on resume.
+            await store.backup(operationId, id, await store.current(id));
+          }
+          if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
+        } on RestoreCancelled {
+          await _abortStaging(stagingMarker);
+          rethrow;
+        }
+
+        final committingMarker =
+            stagingMarker.withProgress(phase: RestorePhase.committing);
+        if (!await store.transitionMarker(stagingMarker, committingMarker)) {
+          // Another operation cleared or superseded this staging marker before
+          // commit. Never modify the marker; discard only our own staging
+          // artifacts if this operation is no longer active.
+          if ((await store.readMarker())?.operationId != operationId) {
+            await store.discardStaged(operationId);
+            await store.discardBackups(operationId);
+          }
+          throw const RestoreRefused(
+            'This restore was interrupted before commit. Review and try again.',
+          );
+        }
+        return committingMarker;
+      },
+    );
+    if (!locked.acquired || locked.value == null) {
       throw const RestoreRefused(
         'An earlier restore has not finished. Finish it before starting another.',
       );
     }
-    try {
-      for (final id in ids) {
-        if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
-        await store.stage(operationId, id, restoreRecord(plannedById[id]!));
-      }
-      if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
-    } on RestoreCancelled {
-      await _abortStaging(stagingMarker);
-      rethrow;
-    }
-
-    final committingMarker =
-        stagingMarker.withProgress(phase: RestorePhase.committing);
-    if (!await store.transitionMarker(stagingMarker, committingMarker)) {
-      // Another operation cleared or superseded this staging marker before
-      // commit. Never modify the marker; discard only our own staged copies if
-      // this operation is no longer active.
-      if ((await store.readMarker())?.operationId != operationId) {
-        await store.discardStaged(operationId);
-      }
-      throw const RestoreRefused(
-        'This restore was interrupted before commit. Review and try again.',
-      );
-    }
-    final outcome = await _commit(committingMarker);
+    final outcome = await _commit(locked.value!);
     return RestoreResult(
       operationId,
       outcome.applied,
@@ -381,8 +430,24 @@ class RestoreCoordinator {
       if (marker == null) return null;
       switch (marker.phase) {
         case RestorePhase.staging:
-          final cleared = await _abortStaging(marker);
-          if (cleared) return null;
+          final locked = await store.withStagingLock<bool>(
+            marker.operationId,
+            () async {
+              final current = await store.readMarker();
+              if (current == null ||
+                  current.operationId != marker.operationId ||
+                  current.phase != RestorePhase.staging) {
+                return false;
+              }
+              return _abortStaging(current);
+            },
+          );
+          if (!locked.acquired) {
+            throw const RestoreRefused(
+              'Another tab is currently staging this restore. Wait for it to finish or close that tab before resuming.',
+            );
+          }
+          if (locked.value!) return null;
           // Another tab either cleared staging or moved the same op forward.
           final fresh = await store.readMarker();
           if (fresh == null || fresh.operationId != marker.operationId) {
@@ -457,9 +522,16 @@ class RestoreCoordinator {
     Future<void> preserveNewerEdit(
       String id,
       Map<String, Object?> stagedRecord,
-      Map<String, Object?> observed,
-    ) async {
-      await store.recordReconciliation(op, id, stagedRecord, observed);
+      Map<String, Object?> observed, {
+      String outcome = 'preservedNewerEdit',
+    }) async {
+      await store.recordReconciliation(
+        op,
+        id,
+        stagedRecord,
+        observed,
+        outcome: outcome,
+      );
       await advance(addPreserved: id);
     }
 
@@ -492,10 +564,28 @@ class RestoreCoordinator {
 
       var savedBackup = await store.readBackup(op, id);
       if (savedBackup == null) {
+        // Legacy or incomplete `committing` marker without a pre-commit backup:
+        // only an absent target can be created safely. Never treat an existing
+        // differing note as the backup baseline and overwrite it.
         final current = await store.current(id);
-        await store.backup(op, id, current);
+        if (current != null) {
+          if (restoreRecordsEqual(current, record)) {
+            final active = await advance(addApplied: id);
+            if (!active) break;
+            continue;
+          }
+          await preserveNewerEdit(
+            id,
+            record,
+            current,
+            outcome: 'preservedMissingBaseline',
+          );
+          if (marker.phase != RestorePhase.committing) break;
+          continue;
+        }
+        await store.backup(op, id, null);
         savedBackup = await store.readBackup(op, id);
-        savedBackup ??= BackupEntry(current);
+        savedBackup ??= const BackupEntry(null);
       }
 
       final current = await store.current(id);
@@ -559,17 +649,20 @@ class RestoreCoordinator {
     );
   }
 
-  /// Clears a `staging` marker FIRST before discarding staged records so a
-  /// concurrent transition into `committing` can never run with missing items.
+  /// Clears a `staging` marker FIRST before discarding staged records and
+  /// pre-commit backups so a concurrent transition into `committing` can never
+  /// run with missing items.
   Future<bool> _abortStaging(RestoreMarker expected) async {
     final cleared = await store.clearMarkerIfMatches(expected);
     if (cleared) {
       await store.discardStaged(expected.operationId);
+      await store.discardBackups(expected.operationId);
       return true;
     }
     final fresh = await store.readMarker();
     if (fresh == null || fresh.operationId != expected.operationId) {
       await store.discardStaged(expected.operationId);
+      await store.discardBackups(expected.operationId);
     }
     return false;
   }
