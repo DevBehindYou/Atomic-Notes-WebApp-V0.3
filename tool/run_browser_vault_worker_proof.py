@@ -76,6 +76,18 @@ CSP_SELF = "default-src 'none'; script-src 'self'; worker-src 'self'; connect-sr
 CSP_BLOCKED = "default-src 'none'; script-src 'self'; worker-src 'none'; connect-src 'self'"
 
 
+# Start after the initial pageshow. Attaching the lifecycle hooks earlier
+# can cancel a pending unlock before the two-tab scenario even starts.
+PROBE_PAGE = b'<!doctype html><script src="/start.js"></script>'
+PROBE_START = b"""
+window.addEventListener("pageshow", () => {
+    const script = document.createElement("script");
+    script.src = "/probe.js";
+    document.head.appendChild(script);
+}, {once: true});
+"""
+
+
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -325,7 +337,9 @@ def _run_proof() -> dict[str, object]:
 
             def do_GET(self):
                 parsed = urlparse(self.path)
-                if parsed.path == "/probe.js":
+                if parsed.path == "/start.js":
+                    self._send(200, PROBE_START, "text/javascript", CSP_SELF)
+                elif parsed.path == "/probe.js":
                     self._send(200, probe_bytes, "text/javascript", CSP_SELF)
                 elif parsed.path == "/vault_worker.js":
                     self._send(200, worker_bytes, "text/javascript", CSP_SELF)
@@ -334,7 +348,7 @@ def _run_proof() -> dict[str, object]:
                 elif parsed.path == "/missing_worker.js":
                     self._send(404, b"", "text/plain", CSP_SELF)
                 elif parsed.path in ("/main", "/tab-a", "/tab-b", "/reopen"):
-                    self._send(200, b'<!doctype html><script src="/probe.js"></script>', "text/html", CSP_SELF)
+                    self._send(200, PROBE_PAGE, "text/html", CSP_SELF)
                 elif parsed.path == "/wait":
                     qs = parse_qs(parsed.query)
                     name = qs.get("name", [""])[0]
@@ -343,7 +357,7 @@ def _run_proof() -> dict[str, object]:
                         return
                     self._send(200, b"{}", "application/json", CSP_SELF)
                 elif parsed.path == "/csp-blocked":
-                    self._send(200, b'<!doctype html><script src="/probe.js"></script>', "text/html", CSP_BLOCKED)
+                    self._send(200, PROBE_PAGE, "text/html", CSP_BLOCKED)
                 else:
                     self._send(404, b"", "text/plain")
 
@@ -423,6 +437,11 @@ def _run_proof() -> dict[str, object]:
                 tab_a_id = tab_a_target["id"]
                 if not get_flag("sig:tab-a-unlocked").wait(60):
                     raise RuntimeError("Tab A failed to unlock for simultaneous check")
+                # The probe signals even on failure. Require proof of an actual
+                # unlock before changing focus and triggering the hidden event.
+                with lock:
+                    if "tab-a" not in session_tags:
+                        raise RuntimeError("Tab A signaled readiness without an unlocked session")
                 tab_b_target = cdp_json(dbg, f"/json/new?http://127.0.0.1:{port}/tab-b", method="PUT")
                 tab_b_id = tab_b_target["id"]
                 if not get_flag("done:tab-b").wait(90):
