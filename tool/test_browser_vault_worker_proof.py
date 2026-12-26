@@ -26,6 +26,8 @@ def _valid_report():
             "heartbeatSamples": 40,
             "maxHeartbeatGapMs": 32,
             "cancelSettleMs": 12,
+            "deterministicCancelDispatched": True,
+            "distinctConcurrentSessionRefs": True,
             "peakActiveJobs": 1,
         },
         "scenarios": {name: True for name in REQUIRED_SCENARIOS},
@@ -81,6 +83,8 @@ class BrowserVaultWorkerProofParserTest(unittest.TestCase):
             ("heartbeatSamples", 1),
             ("maxHeartbeatGapMs", -1),
             ("cancelSettleMs", True),
+            ("deterministicCancelDispatched", False),
+            ("distinctConcurrentSessionRefs", False),
             ("peakActiveJobs", 2),
         ]:
             report = _valid_report()

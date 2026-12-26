@@ -39,10 +39,12 @@ REQUIRED_SCENARIOS = (
     "lifecycle_visibility_pagehide_bfcache",
     "logout_ordering",
     "owner_epoch_and_stale_reply",
+    "stale_requests_blocked_until_revalidated",
     "missing_worker",
     "csp_blocked_worker",
     "malformed_worker",
     "two_tab_isolation_and_reopen",
+    "simultaneous_two_tab_independent_lifecycle",
     "storage_and_redaction_audit",
 )
 
@@ -154,6 +156,10 @@ def verify_report(
         raise ValueError("invalid cancelSettleMs")
     if peak_jobs != 1 or isinstance(peak_jobs, bool):
         raise ValueError(f"peakActiveJobs must be 1, got {peak_jobs!r}")
+    if metrics.get("deterministicCancelDispatched") is not True:
+        raise ValueError("deterministicCancelDispatched must be true")
+    if metrics.get("distinctConcurrentSessionRefs") is not True:
+        raise ValueError("distinctConcurrentSessionRefs must be true")
 
     worker = report.get("worker")
     if not isinstance(worker, dict):
@@ -284,6 +290,7 @@ def _run_proof() -> dict[str, object]:
         lock = threading.Lock()
         events: dict[str, dict[str, object]] = {}
         flags: dict[str, threading.Event] = {}
+        session_tags: dict[str, str] = {}
 
         def get_flag(name: str) -> threading.Event:
             with lock:
@@ -323,8 +330,15 @@ def _run_proof() -> dict[str, object]:
                     self._send(200, malformed_worker_js, "text/javascript", CSP_SELF)
                 elif parsed.path == "/missing_worker.js":
                     self._send(404, b"", "text/plain", CSP_SELF)
-                elif parsed.path in ("/main", "/tab-b", "/reopen"):
+                elif parsed.path in ("/main", "/tab-a", "/tab-b", "/reopen"):
                     self._send(200, b'<!doctype html><script src="/probe.js"></script>', "text/html", CSP_SELF)
+                elif parsed.path == "/wait":
+                    qs = parse_qs(parsed.query)
+                    name = qs.get("name", [""])[0]
+                    if not name or not get_flag(f"sig:{name}").wait(60):
+                        self._send(504, b"", "text/plain", CSP_SELF)
+                        return
+                    self._send(200, b"{}", "application/json", CSP_SELF)
                 elif parsed.path == "/csp-blocked":
                     self._send(200, b'<!doctype html><script src="/probe.js"></script>', "text/html", CSP_BLOCKED)
                 else:
@@ -336,6 +350,25 @@ def _run_proof() -> dict[str, object]:
                     qs = parse_qs(parsed.query)
                     step = qs.get("step", ["?"])[0]
                     print(f"DIAG {step}", flush=True)
+                    self._send(200, b"{}", "application/json", CSP_SELF)
+                    return
+                if parsed.path == "/signal":
+                    qs = parse_qs(parsed.query)
+                    name = qs.get("name", [""])[0]
+                    if name:
+                        get_flag(f"sig:{name}").set()
+                    self._send(200, b"{}", "application/json", CSP_SELF)
+                    return
+                if parsed.path == "/tag":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(min(length, 4096)).decode("utf-8", errors="replace")
+                    qs = parse_qs(parsed.query)
+                    tab = qs.get("tab", [""])[0]
+                    body = json.loads(raw)
+                    tag = body.get("tag")
+                    if tab in ("tab-a", "tab-b") and isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag):
+                        with lock:
+                            session_tags[tab] = tag
                     self._send(200, b"{}", "application/json", CSP_SELF)
                     return
                 if parsed.path != "/event":
@@ -371,7 +404,7 @@ def _run_proof() -> dict[str, object]:
             return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         try:
-            # Phase 1: main tab + second tab isolation + close/reopen.
+            # Phase 1: main tab.
             dbg = free_port()
             proc = launch(temp / "profile_main", f"http://127.0.0.1:{port}/main", dbg)
             try:
@@ -380,14 +413,27 @@ def _run_proof() -> dict[str, object]:
                     raise RuntimeError("Main vault worker probe timed out")
                 targets = cdp_json(dbg, "/json/list")
                 main_target_id = next(t["id"] for t in targets if "/main" in t.get("url", ""))
-                cdp_json(dbg, f"/json/new?http://127.0.0.1:{port}/tab-b", method="PUT")
-                if not get_flag("done:tab-b").wait(30):
-                    raise RuntimeError("Second tab isolation probe timed out")
-                cdp_text(dbg, f"/json/close/{main_target_id}")
+
+                # Two simultaneously active tabs in the same browser profile with
+                # independent lifecycle transitions coordinated by server barriers.
+                tab_a_target = cdp_json(dbg, f"/json/new?http://127.0.0.1:{port}/tab-a", method="PUT")
+                tab_a_id = tab_a_target["id"]
+                if not get_flag("sig:tab-a-unlocked").wait(60):
+                    raise RuntimeError("Tab A failed to unlock for simultaneous check")
+                tab_b_target = cdp_json(dbg, f"/json/new?http://127.0.0.1:{port}/tab-b", method="PUT")
+                tab_b_id = tab_b_target["id"]
+                if not get_flag("done:tab-b").wait(90):
+                    raise RuntimeError("Simultaneous Tab B probe timed out")
+                if not get_flag("done:tab-a").wait(30):
+                    raise RuntimeError("Simultaneous Tab A probe timed out")
+
+                # Close all active tabs before reopening to verify clean locked start.
+                for target_id in (main_target_id, tab_a_id, tab_b_id):
+                    cdp_text(dbg, f"/json/close/{target_id}")
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
                     alive = {t["id"] for t in cdp_json(dbg, "/json/list")}
-                    if main_target_id not in alive:
+                    if not ({main_target_id, tab_a_id, tab_b_id} & alive):
                         break
                     time.sleep(0.1)
                 cdp_json(dbg, f"/json/new?http://127.0.0.1:{port}/reopen", method="PUT")
@@ -407,9 +453,14 @@ def _run_proof() -> dict[str, object]:
             server.shutdown()
 
     main_res = events.get("main", {})
+    tab_a_res = events.get("tab-a", {})
     tab_b_res = events.get("tab-b", {})
     reopen_res = events.get("reopen", {})
     csp_res = events.get("csp-blocked", {})
+
+    tag_a = session_tags.get("tab-a")
+    tag_b = session_tags.get("tab-b")
+    distinct_tags = bool(tag_a and tag_b and tag_a != tag_b)
 
     main_scenarios = main_res.get("scenarios") if isinstance(main_res.get("scenarios"), dict) else {}
     two_tab_ok = (
@@ -418,15 +469,25 @@ def _run_proof() -> dict[str, object]:
         and reopen_res.get("startsLocked") is True
         and reopen_res.get("storageClean") is True
     )
+    simultaneous_ok = (
+        tab_a_res.get("ok") is True
+        and tab_b_res.get("ok") is True
+        and distinct_tags
+    )
     csp_ok = csp_res.get("cspBlocked") is True
 
     scenarios: dict[str, bool] = {
         name: bool(main_scenarios.get(name) is True)
         for name in REQUIRED_SCENARIOS
-        if name not in ("csp_blocked_worker", "two_tab_isolation_and_reopen")
+        if name not in (
+            "csp_blocked_worker",
+            "two_tab_isolation_and_reopen",
+            "simultaneous_two_tab_independent_lifecycle",
+        )
     }
     scenarios["csp_blocked_worker"] = csp_ok
     scenarios["two_tab_isolation_and_reopen"] = two_tab_ok
+    scenarios["simultaneous_two_tab_independent_lifecycle"] = simultaneous_ok
 
     raw_metrics = main_res.get("metrics") if isinstance(main_res.get("metrics"), dict) else {}
     report: dict[str, object] = {
@@ -446,6 +507,9 @@ def _run_proof() -> dict[str, object]:
             "heartbeatSamples": raw_metrics.get("heartbeatSamples"),
             "maxHeartbeatGapMs": raw_metrics.get("maxHeartbeatGapMs"),
             "cancelSettleMs": raw_metrics.get("cancelSettleMs"),
+            "deterministicCancelDispatched": raw_metrics.get("deterministicCancelDispatched"),
+            "distinctConcurrentSessionRefs": distinct_tags,
+            "tabARealVisibilityHidden": tab_a_res.get("realHiddenObserved") is True,
             "peakActiveJobs": raw_metrics.get("peakActiveJobs"),
             "roundtripSealOpenMs": raw_metrics.get("roundtripSealOpenMs"),
             "wrongPhraseElapsedMs": raw_metrics.get("wrongPhraseElapsedMs"),

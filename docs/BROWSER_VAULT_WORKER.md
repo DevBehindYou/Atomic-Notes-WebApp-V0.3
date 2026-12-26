@@ -73,8 +73,19 @@ Argon2id allocation. Reduced-cost vectors in `vault_vectors.dart` are
   settles pending waiters exactly once with `cancelled`, and terminates the
   worker. Delayed replies from old `(owner, epoch, generation, jobId, sessionRef)`
   tuples are ignored.
-- `logout(sendLogout:)` calls `lock()` synchronously **before** awaiting
-  `sendLogout`, keeping the vault locked even if logout rejects or hangs.
+- Invalidation and lifecycle transitions (`onOwnerChanged`, `onEpochChanged`,
+  `bindContext` context change, `onSessionInvalidated`, `onContextMismatch`,
+  `logout`, `onVisibilityHidden`, `onPageHide`, and `onPageShow` when
+  persisted/active) set `requiresRevalidation = true`, blocking new `unlock()`
+  calls with `VaultFailure.sessionInvalidated` and zero worker spawns until
+  explicit `revalidate(context)` is called. `revalidate(context)` clears the
+  gate while keeping the vault strictly locked until an explicit `unlock()`.
+- Request deduplication copies phrase bytes into `BytesBuilder(copy: true)`
+  before hashing and zeroing temporary buffers, preventing same-length distinct
+  phrases from aliasing to an identical SHA-256 fingerprint.
+- `logout(sendLogout:)` clears context, marks `requiresRevalidation = true`, and
+  calls `_lockInternal(...)` synchronously **before** awaiting `sendLogout`,
+  keeping the vault locked even if logout rejects or hangs.
 - `attachVaultLifecycleHooks` (`lib/security/vault_lifecycle_hooks_web.dart`)
   registers and cleanly detaches `document.visibilitychange`, `window.pagehide`,
   and `window.pageshow`.

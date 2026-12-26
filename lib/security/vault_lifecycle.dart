@@ -100,6 +100,7 @@ final class BrowserVaultController {
   int _jobSequence = 0;
   int _peakActiveJobs = 0;
   bool _disposed = false;
+  bool _requiresRevalidation = false;
 
   _PendingUnlock? _activeUnlock;
   _PendingCryptoBase? _activeCrypto;
@@ -115,16 +116,18 @@ final class BrowserVaultController {
   int get peakActiveJobs => _peakActiveJobs;
   VaultFailure? get lastFailure => _lastFailure;
   bool get isDisposed => _disposed;
+  bool get requiresRevalidation => _requiresRevalidation;
 
   /// Binds the active owner/epoch context. Changing context synchronously locks
-  /// the vault, bumps [generation], cancels pending waiters, and terminates any
-  /// active worker.
+  /// the vault, bumps [generation], cancels pending waiters, terminates any
+  /// active worker, and requires explicit [revalidate] before new work.
   void bindContext(VaultOwnerContext context) {
     if (_disposed) return;
     if (!context.isValid) {
       _lockInternal(
         recordFailure: VaultFailure.invalidFixture,
         clearContext: true,
+        requireRevalidation: true,
       );
       return;
     }
@@ -136,8 +139,41 @@ final class BrowserVaultController {
       _lockInternal(
         recordFailure: VaultFailure.cancelled,
         nextContext: context,
+        requireRevalidation: true,
       );
     }
+  }
+
+  /// Explicitly records that the caller revalidated the current session and
+  /// [context] after an invalidation or lifecycle event.
+  ///
+  /// Keeps the vault strictly locked until an explicit [unlock] call.
+  void revalidate(VaultOwnerContext context) {
+    if (_disposed) return;
+    if (!context.isValid) {
+      _lockInternal(
+        recordFailure: VaultFailure.invalidFixture,
+        clearContext: true,
+        requireRevalidation: true,
+      );
+      return;
+    }
+    final mustLock = _status != VaultSessionStatus.locked ||
+        _worker != null ||
+        _activeUnlock != null ||
+        _activeCrypto != null ||
+        (_context != null && !_context!.matches(context));
+    if (mustLock) {
+      _lockInternal(
+        recordFailure: null,
+        nextContext: context,
+        requireRevalidation: false,
+      );
+      return;
+    }
+    _context = context;
+    _requiresRevalidation = false;
+    _lastFailure = null;
   }
 
   /// Unlocks the vault inside a fresh dedicated worker.
@@ -156,6 +192,9 @@ final class BrowserVaultController {
     }
     if (!context.isValid) {
       return _recordFailure(VaultFailure.invalidFixture);
+    }
+    if (_requiresRevalidation) {
+      return _recordFailure(VaultFailure.sessionInvalidated);
     }
     if (descriptor.owner != context.owner) {
       return _recordFailure(VaultFailure.wrongOwner);
@@ -451,7 +490,8 @@ final class BrowserVaultController {
     _lockInternal(recordFailure: VaultFailure.disposed, clearContext: true);
   }
 
-  /// Synchronously locks and terminates the worker BEFORE invoking [sendLogout].
+  /// Synchronously locks, clears session context, requires explicit
+  /// [revalidate], and terminates the worker BEFORE invoking [sendLogout].
   ///
   /// Even if [sendLogout] hangs, rejects, or throws, the vault is already
   /// locked and the worker terminated.
@@ -459,7 +499,11 @@ final class BrowserVaultController {
     required Future<void> Function(String owner) sendLogout,
   }) async {
     final owner = _context?.owner;
-    lock();
+    _lockInternal(
+      recordFailure: VaultFailure.sessionInvalidated,
+      clearContext: true,
+      requireRevalidation: true,
+    );
     if (owner != null) {
       await sendLogout(owner);
     }
@@ -470,6 +514,7 @@ final class BrowserVaultController {
       recordFailure: VaultFailure.wrongOwner,
       nextContext: next,
       clearContext: next == null,
+      requireRevalidation: true,
     );
   }
 
@@ -478,6 +523,7 @@ final class BrowserVaultController {
       recordFailure: VaultFailure.epochMismatch,
       nextContext: next,
       clearContext: next == null,
+      requireRevalidation: true,
     );
   }
 
@@ -485,6 +531,7 @@ final class BrowserVaultController {
     _lockInternal(
       recordFailure: VaultFailure.sessionInvalidated,
       clearContext: true,
+      requireRevalidation: true,
     );
   }
 
@@ -492,20 +539,30 @@ final class BrowserVaultController {
     _lockInternal(
       recordFailure: VaultFailure.sessionInvalidated,
       clearContext: true,
+      requireRevalidation: true,
     );
   }
 
   void onVisibilityHidden() {
-    _lockInternal(recordFailure: VaultFailure.cancelled);
+    _lockInternal(
+      recordFailure: VaultFailure.cancelled,
+      requireRevalidation: true,
+    );
   }
 
   void onPageHide() {
-    _lockInternal(recordFailure: VaultFailure.cancelled);
+    _lockInternal(
+      recordFailure: VaultFailure.cancelled,
+      requireRevalidation: true,
+    );
   }
 
   void onPageShow({required bool persisted}) {
     if (persisted || _status != VaultSessionStatus.locked || _worker != null) {
-      _lockInternal(recordFailure: VaultFailure.cancelled);
+      _lockInternal(
+        recordFailure: VaultFailure.cancelled,
+        requireRevalidation: true,
+      );
     }
   }
 
@@ -671,6 +728,7 @@ final class BrowserVaultController {
     required VaultFailure? recordFailure,
     VaultOwnerContext? nextContext,
     bool clearContext = false,
+    bool? requireRevalidation,
   }) {
     _bumpGeneration();
     final pendingUnlock = _activeUnlock;
@@ -683,6 +741,9 @@ final class BrowserVaultController {
       _context = null;
     } else if (nextContext != null) {
       _context = nextContext;
+    }
+    if (requireRevalidation != null) {
+      _requiresRevalidation = requireRevalidation;
     }
     _lastFailure = recordFailure;
     _terminateWorkerOnly(sendLock: true);
@@ -761,7 +822,9 @@ final class BrowserVaultController {
     required VaultKdfProfile kdf,
     required String canonicalPhrase,
   }) {
-    final builder = BytesBuilder(copy: false);
+    // Copy into the builder so best-effort zeroing of `phraseField` never
+    // mutates the bytes hashed by SHA-256.
+    final builder = BytesBuilder(copy: true);
     void writeField(List<int> bytes) {
       final len = bytes.length;
       builder.addByte((len >> 24) & 0xff);
@@ -781,14 +844,16 @@ final class BrowserVaultController {
     writeField(utf8.encode(kdf.iterations.toString()));
     writeField(utf8.encode(kdf.parallelism.toString()));
     final phraseField = Uint8List.fromList(utf8.encode(canonicalPhrase));
-    writeField(phraseField);
-    zeroVaultBytes(phraseField);
-
-    final input = Uint8List.fromList(builder.takeBytes());
+    Uint8List? input;
     try {
+      writeField(phraseField);
+      input = builder.takeBytes();
       return Uint8List.fromList(_sha256.hashSync(input).bytes);
     } finally {
-      zeroVaultBytes(input);
+      zeroVaultBytes(phraseField);
+      if (input != null) {
+        zeroVaultBytes(input);
+      }
     }
   }
 

@@ -498,9 +498,21 @@ void main() {
       expect(r2.unlocked, isTrue);
       expect(r2.deduplicated, isFalse);
 
-      // Owner change after unlock forces new worker on next unlock.
+      // Owner change after unlock locks and requires explicit revalidation.
       controller.onOwnerChanged(bobCtx);
       expect(controller.isUnlocked, isFalse);
+      expect(controller.requiresRevalidation, isTrue);
+      final blockedBeforeRevalidate = await controller.unlock(
+        context: bobCtx,
+        descriptor: _descriptor(owner: _ownerBob),
+        phrase: _phraseOne,
+      );
+      expect(blockedBeforeRevalidate.failure, VaultFailure.sessionInvalidated);
+      expect(workers, hasLength(2));
+
+      controller.revalidate(bobCtx);
+      expect(controller.isUnlocked, isFalse);
+      expect(controller.requiresRevalidation, isFalse);
       final f3 = controller.unlock(
         context: bobCtx,
         descriptor: _descriptor(owner: _ownerBob),
@@ -511,6 +523,163 @@ void main() {
       expect((await f3).unlocked, isTrue);
       expect(workers[1].terminated, isTrue);
     });
+
+    test(
+        'same-length distinct phrases are busy while normalized equivalents join',
+        () async {
+      final workers = <_FakeVaultWorkerClient>[];
+      final controller = BrowserVaultController(
+        workerFactory: () {
+          final w = _FakeVaultWorkerClient();
+          workers.add(w);
+          return w;
+        },
+      );
+      controller.bindContext(aliceCtx);
+
+      final primary = controller.unlock(
+        context: aliceCtx,
+        descriptor: _descriptor(),
+        phrase: _phraseOne,
+      );
+      final equivalent = controller.unlock(
+        context: aliceCtx,
+        descriptor: _descriptor(),
+        phrase: '  ${_phraseOne.toUpperCase()}  ',
+      );
+      final reversedSameLen = controller.unlock(
+        context: aliceCtx,
+        descriptor: _descriptor(),
+        phrase: _phraseOne.split(' ').reversed.join(' '),
+      );
+      final singleCharSameLen = controller.unlock(
+        context: aliceCtx,
+        descriptor: _descriptor(),
+        phrase: 'b${_phraseOne.substring(1)}',
+      );
+
+      expect(workers, hasLength(1));
+      expect(controller.peakActiveJobs, 1);
+      final revResult = await reversedSameLen;
+      final charResult = await singleCharSameLen;
+      expect(revResult.failure, VaultFailure.busy);
+      expect(revResult.sessionRef, isNull);
+      expect(revResult.deduplicated, isFalse);
+      expect(charResult.failure, VaultFailure.busy);
+      expect(charResult.sessionRef, isNull);
+
+      workers.single.completeUnlock(workers.single.unlocks.single);
+      final primaryResult = await primary;
+      final equivResult = await equivalent;
+      expect(primaryResult.unlocked, isTrue);
+      expect(equivResult.unlocked, isTrue);
+      expect(equivResult.deduplicated, isTrue);
+      expect(equivResult.sessionRef, primaryResult.sessionRef);
+      controller.dispose();
+    });
+
+    for (final event in const <String>[
+      'epoch',
+      'owner',
+      'bindContext',
+      'invalidated',
+      'contextMismatch',
+      'logout',
+      'visibilityHidden',
+      'pagehide',
+      'resume',
+    ]) {
+      test(
+          'stale request after $event starts no work until explicit revalidate',
+          () async {
+        final workers = <_FakeVaultWorkerClient>[];
+        final controller = BrowserVaultController(
+          workerFactory: () {
+            final w = _FakeVaultWorkerClient();
+            workers.add(w);
+            return w;
+          },
+        );
+        controller.bindContext(aliceCtx);
+
+        final gate = Completer<void>();
+        Future<void>? logoutDone;
+        VaultOwnerContext expectedRevalidate = aliceCtx;
+        switch (event) {
+          case 'epoch':
+            controller.onEpochChanged(aliceEpoch2);
+            expectedRevalidate = aliceEpoch2;
+          case 'owner':
+            controller.onOwnerChanged(bobCtx);
+            expectedRevalidate = bobCtx;
+          case 'bindContext':
+            controller.bindContext(aliceEpoch2);
+            expectedRevalidate = aliceEpoch2;
+          case 'invalidated':
+            controller.onSessionInvalidated();
+          case 'contextMismatch':
+            controller.onContextMismatch();
+          case 'logout':
+            logoutDone = controller.logout(sendLogout: (_) => gate.future);
+          case 'visibilityHidden':
+            controller.onVisibilityHidden();
+          case 'pagehide':
+            controller.onPageHide();
+          case 'resume':
+            controller.onPageHide();
+            controller.onPageShow(persisted: true);
+        }
+
+        final expectedContext = controller.context;
+        expect(controller.requiresRevalidation, isTrue);
+        final staleOld = await controller.unlock(
+          context: aliceCtx,
+          descriptor: _descriptor(),
+          phrase: _phraseOne,
+        );
+        final staleExpected = await controller.unlock(
+          context: expectedRevalidate,
+          descriptor: _descriptor(owner: expectedRevalidate.owner),
+          phrase: _phraseOne,
+        );
+        expect(workers, isEmpty, reason: 'stale request started a worker');
+        expect(staleOld.failure, VaultFailure.sessionInvalidated);
+        expect(staleExpected.failure, VaultFailure.sessionInvalidated);
+        expect(controller.context, expectedContext);
+        expect(controller.isUnlocked, isFalse);
+
+        // bindContext must not silently bypass explicit revalidation.
+        controller.bindContext(expectedRevalidate);
+        expect(controller.requiresRevalidation, isTrue);
+        final stillBlocked = await controller.unlock(
+          context: expectedRevalidate,
+          descriptor: _descriptor(owner: expectedRevalidate.owner),
+          phrase: _phraseOne,
+        );
+        expect(workers, isEmpty);
+        expect(stillBlocked.failure, VaultFailure.sessionInvalidated);
+
+        gate.complete();
+        await logoutDone;
+
+        // Explicit revalidate clears the gate while staying strictly locked.
+        controller.revalidate(expectedRevalidate);
+        expect(controller.requiresRevalidation, isFalse);
+        expect(controller.isUnlocked, isFalse);
+        expect(controller.context, expectedRevalidate);
+        expect(workers, isEmpty);
+
+        final explicitUnlock = controller.unlock(
+          context: expectedRevalidate,
+          descriptor: _descriptor(owner: expectedRevalidate.owner),
+          phrase: _phraseOne,
+        );
+        expect(workers, hasLength(1));
+        workers.single.completeUnlock(workers.single.unlocks.single);
+        expect((await explicitUnlock).unlocked, isTrue);
+        controller.dispose();
+      });
+    }
   });
 
   group('validation and wrong phrase handling', () {
@@ -863,6 +1032,7 @@ void main() {
         );
         expect(workers.single.terminated, isTrue, reason: entry.key);
 
+        expect(controller.requiresRevalidation, isTrue, reason: entry.key);
         workers.single.completeUnlock(call);
         expect((await f).failure, VaultFailure.cancelled, reason: entry.key);
         expect(controller.isUnlocked, isFalse, reason: entry.key);

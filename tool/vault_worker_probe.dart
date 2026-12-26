@@ -10,6 +10,7 @@ import 'package:atomic_notes_webapp/security/vault_lifecycle.dart';
 import 'package:atomic_notes_webapp/security/vault_lifecycle_hooks.dart';
 import 'package:atomic_notes_webapp/security/vault_worker_client.dart';
 import 'package:atomic_notes_webapp/security/vault_worker_protocol.dart';
+import 'package:cryptography/dart.dart';
 
 import '../test/fixtures/security/vault_vectors.dart';
 
@@ -59,6 +60,35 @@ Future<void> _post(String role, Map<String, Object?> payload) async {
   init.setProperty('headers'.toJS, headers);
   init.setProperty('body'.toJS, jsonEncode(payload).toJS);
   await _fetch('/event?role=$role'.toJS, init).toDart;
+}
+
+Future<void> _signal(String name) async {
+  final init = JSObject();
+  init.setProperty('method'.toJS, 'POST'.toJS);
+  init.setProperty('cache'.toJS, 'no-store'.toJS);
+  await _fetch('/signal?name=${Uri.encodeQueryComponent(name)}'.toJS, init)
+      .toDart;
+}
+
+Future<void> _waitBarrier(String name) async {
+  final init = JSObject();
+  init.setProperty('method'.toJS, 'GET'.toJS);
+  init.setProperty('cache'.toJS, 'no-store'.toJS);
+  await _fetch('/wait?name=${Uri.encodeQueryComponent(name)}'.toJS, init)
+      .toDart;
+}
+
+Future<void> _postSessionTag(String tab, String sessionRef) async {
+  final digest = const DartSha256().hashSync(utf8.encode(sessionRef)).bytes;
+  final tag = digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  final headers = JSObject();
+  headers.setProperty('Content-Type'.toJS, 'application/json'.toJS);
+  final init = JSObject();
+  init.setProperty('method'.toJS, 'POST'.toJS);
+  init.setProperty('cache'.toJS, 'no-store'.toJS);
+  init.setProperty('headers'.toJS, headers);
+  init.setProperty('body'.toJS, jsonEncode(<String, String>{'tag': tag}).toJS);
+  await _fetch('/tag?tab=${Uri.encodeQueryComponent(tab)}'.toJS, init).toDart;
 }
 
 Future<void> _diag(String step) async {
@@ -150,6 +180,12 @@ final class _CapturingWorkerClient implements VaultWorkerClient {
   final VaultWorkerClient _inner;
   void Function(VaultWorkerReply reply)? _onReply;
   final List<VaultWorkerReply> capturedReplies = <VaultWorkerReply>[];
+  final Completer<void> unlockDispatched = Completer<void>();
+  String? lastJobId;
+  int? lastGeneration;
+  String? lastOwner;
+  int? lastEpoch;
+  String? lastSessionRef;
   bool terminated = false;
 
   @override
@@ -184,17 +220,26 @@ final class _CapturingWorkerClient implements VaultWorkerClient {
     required String verifier,
     required VaultKdfProfile kdf,
     required Uint8List phraseBytes,
-  }) =>
-      _inner.sendUnlock(
-        jobId: jobId,
-        generation: generation,
-        owner: owner,
-        epoch: epoch,
-        sessionRef: sessionRef,
-        verifier: verifier,
-        kdf: kdf,
-        phraseBytes: phraseBytes,
-      );
+  }) {
+    lastJobId = jobId;
+    lastGeneration = generation;
+    lastOwner = owner;
+    lastEpoch = epoch;
+    lastSessionRef = sessionRef;
+    _inner.sendUnlock(
+      jobId: jobId,
+      generation: generation,
+      owner: owner,
+      epoch: epoch,
+      sessionRef: sessionRef,
+      verifier: verifier,
+      kdf: kdf,
+      phraseBytes: phraseBytes,
+    );
+    if (!unlockDispatched.isCompleted) {
+      unlockDispatched.complete();
+    }
+  }
 
   @override
   void sendSeal({
@@ -244,7 +289,7 @@ final class _CapturingWorkerClient implements VaultWorkerClient {
   }
 }
 
-Future<void> _runTabRole(String role) async {
+Future<void> _runReopen() async {
   final controller = BrowserVaultController(
     workerFactory: () =>
         createBrowserVaultWorker(scriptUrl: '/vault_worker.js'),
@@ -254,10 +299,185 @@ Future<void> _runTabRole(String role) async {
       controller.sessionRef == null;
   final storageClean = await _isStorageClean();
   controller.dispose();
-  await _post(role, <String, Object?>{
+  await _post('reopen', <String, Object?>{
     'startsLocked': startsLocked,
     'storageClean': storageClean,
   });
+}
+
+Future<void> _runTabA() async {
+  final owner1 = _fromBrowserContext(
+    const BrowserOwnerContext(owner: kFixtureOwner, epoch: 1),
+  );
+  const descriptor = VaultDescriptor(
+    owner: kFixtureOwner,
+    verifier: kFixtureProductionVerifier,
+  );
+  final phrase = kFixturePhrase.join(' ');
+  var spawns = 0;
+  final controller = BrowserVaultController(
+    workerFactory: () {
+      spawns++;
+      return createBrowserVaultWorker(scriptUrl: '/vault_worker.js');
+    },
+  );
+  final hooks = attachVaultLifecycleHooks(controller);
+  var realHiddenObserved = false;
+  final doc = globalContext.getProperty('document'.toJS)! as JSObject;
+  final obsListener = ((JSAny? _) {
+    try {
+      final state =
+          (doc.getProperty('visibilityState'.toJS) as JSString?)?.toDart;
+      if (state == 'hidden') {
+        realHiddenObserved = true;
+      }
+    } catch (_) {}
+  }).toJS;
+  doc.callMethod('addEventListener'.toJS, 'visibilitychange'.toJS, obsListener);
+  try {
+    final unlockRes = await controller.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
+    var ok = unlockRes.unlocked &&
+        controller.isUnlocked &&
+        unlockRes.sessionRef != null;
+    if (unlockRes.sessionRef != null) {
+      await _postSessionTag('tab-a', unlockRes.sessionRef!);
+    }
+    await _signal('tab-a-unlocked');
+    await _waitBarrier('tab-b-unlocked');
+
+    // Chrome fires a real visibilitychange(hidden) on Tab A when Tab B opens
+    // in the foreground of the same window; accept ONLY that observed real
+    // background hide OR an active session that our synthetic hide locks.
+    await _diag(
+      'tab_a_after_b_unlocked_${controller.isUnlocked}_rev_${controller.requiresRevalidation}_realHidden_$realHiddenObserved',
+    );
+    final spawnsBeforeHide = spawns;
+    if (controller.isUnlocked) {
+      _dispatchHiddenVisibility();
+    } else if (!realHiddenObserved) {
+      ok = false;
+    }
+    ok = ok && !controller.isUnlocked && controller.requiresRevalidation;
+    final staleRes = await controller.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
+    ok = ok &&
+        staleRes.failure == VaultFailure.sessionInvalidated &&
+        spawns == spawnsBeforeHide;
+    await _signal('tab-a-locked');
+    await _waitBarrier('tab-b-verified-while-a-locked');
+
+    final storageClean = await _isStorageClean();
+    await _diag('tab_a_done_ok_${ok}_clean_$storageClean');
+    await _post('tab-a', <String, Object?>{
+      'ok': ok && storageClean,
+      'storageClean': storageClean,
+      'realHiddenObserved': realHiddenObserved,
+    });
+  } finally {
+    try {
+      doc.callMethod(
+        'removeEventListener'.toJS,
+        'visibilitychange'.toJS,
+        obsListener,
+      );
+    } catch (_) {}
+    hooks.detach();
+    controller.dispose();
+  }
+}
+
+Future<void> _runTabB() async {
+  final owner1 = _fromBrowserContext(
+    const BrowserOwnerContext(owner: kFixtureOwner, epoch: 1),
+  );
+  const descriptor = VaultDescriptor(
+    owner: kFixtureOwner,
+    verifier: kFixtureProductionVerifier,
+  );
+  final phrase = kFixturePhrase.join(' ');
+  var spawns = 0;
+  final controller = BrowserVaultController(
+    workerFactory: () {
+      spawns++;
+      return createBrowserVaultWorker(scriptUrl: '/vault_worker.js');
+    },
+  );
+  try {
+    final startsLocked = !controller.isUnlocked &&
+        controller.status == VaultSessionStatus.locked &&
+        controller.sessionRef == null;
+    final storageCleanStart = await _isStorageClean();
+
+    // Unlock Tab B concurrently while Tab A is already unlocked.
+    final unlockRes = await controller.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
+    await _diag(
+      'tab_b_unlock_${unlockRes.unlocked}_${unlockRes.failure?.name}_unlocked_${controller.isUnlocked}',
+    );
+    var ok = startsLocked &&
+        storageCleanStart &&
+        unlockRes.unlocked &&
+        controller.isUnlocked &&
+        unlockRes.sessionRef != null;
+    if (unlockRes.sessionRef != null) {
+      await _postSessionTag('tab-b', unlockRes.sessionRef!);
+    }
+    await _signal('tab-b-unlocked');
+    await _waitBarrier('tab-a-locked');
+
+    // While Tab A is locked & invalidated, Tab B must stay unlocked and usable.
+    ok = ok && controller.isUnlocked;
+    if (ok) {
+      final note = VaultNoteContent(
+        title: 'Tab B independent note',
+        body: 'Sealed while Tab A is locked',
+        items: const <Map<String, Object?>>[],
+      );
+      final sealed = await controller.sealNote(note);
+      final reopened =
+          await controller.openNote(encVersion: 1, payload: sealed);
+      ok = ok &&
+          reopened.title == note.title &&
+          reopened.body == note.body &&
+          controller.isUnlocked;
+    }
+
+    // Independent logout on Tab B locks immediately and blocks stale unlocks.
+    final spawnsBeforeLogout = spawns;
+    await controller.logout(sendLogout: (_) async {});
+    final blocked = await controller.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
+    ok = ok &&
+        !controller.isUnlocked &&
+        controller.requiresRevalidation &&
+        blocked.failure == VaultFailure.sessionInvalidated &&
+        spawns == spawnsBeforeLogout;
+
+    await _signal('tab-b-verified-while-a-locked');
+    final storageCleanEnd = await _isStorageClean();
+    await _diag(
+        'tab_b_done_ok_${ok}_startClean_${storageCleanStart}_endClean_$storageCleanEnd');
+    await _post('tab-b', <String, Object?>{
+      'startsLocked': startsLocked,
+      'storageClean': storageCleanStart && storageCleanEnd,
+      'ok': ok && storageCleanEnd,
+    });
+  } finally {
+    controller.dispose();
+  }
 }
 
 Future<void> _runCspBlocked() async {
@@ -304,6 +524,7 @@ Future<void> _runMain() async {
     verifier: kFixtureProductionVerifier,
   );
   final phrase = kFixturePhrase.join(' ');
+  final sameLenReversedPhrase = kFixturePhrase.reversed.join(' ');
   final wrongPhrase = kFixtureWrongPhrase.join(' ');
 
   // 1. Production unlock (65536/3/1) + heartbeat + round-trip open/seal.
@@ -311,13 +532,15 @@ Future<void> _runMain() async {
   final browserRoundtripNote = VaultNoteContent(
     title: 'Browser roundtrip Ω',
     body: 'Sealed inside dedicated worker — テスト 🔒',
-    items: <Map<String, Object?>>[
+    items: const <Map<String, Object?>>[
       <String, Object?>{'t': 'Worker kept key', 'd': true},
     ],
   );
   _CapturingWorkerClient? capturedFirst;
+  var c1Spawns = 0;
   final c1 = BrowserVaultController(
     workerFactory: () {
+      c1Spawns++;
       final client = _CapturingWorkerClient(
         createBrowserVaultWorker(scriptUrl: '/vault_worker.js'),
       );
@@ -404,12 +627,19 @@ Future<void> _runMain() async {
 
     // 4. Lifecycle hooks: visibilitychange(hidden), pagehide, pageshow(persisted).
     await _diag('s4_lifecycle_start');
+    final staleReply = capturedFirst?.capturedReplies
+        .whereType<WorkerUnlockedReply>()
+        .lastOrNull;
     var lifecycleOk = c1.isUnlocked;
     _dispatchHiddenVisibility();
-    lifecycleOk =
-        lifecycleOk && !c1.isUnlocked && (capturedFirst?.terminated ?? false);
+    lifecycleOk = lifecycleOk &&
+        !c1.isUnlocked &&
+        c1.requiresRevalidation &&
+        (capturedFirst?.terminated ?? false);
+    c1.revalidate(owner1);
+    lifecycleOk = lifecycleOk && !c1.isUnlocked && !c1.requiresRevalidation;
 
-    // Re-unlock briefly to verify pagehide + bfcache pageshow(persisted: true).
+    // Trigger pagehide + bfcache pageshow(persisted: true) and verify locked.
     final relockRes = await c1.unlock(
       context: owner1,
       descriptor: descriptor,
@@ -417,12 +647,13 @@ Future<void> _runMain() async {
     );
     lifecycleOk = lifecycleOk && relockRes.unlocked && c1.isUnlocked;
     _dispatchPageEvent('pagehide', persisted: true);
-    lifecycleOk = lifecycleOk && !c1.isUnlocked;
+    lifecycleOk = lifecycleOk && !c1.isUnlocked && c1.requiresRevalidation;
     _dispatchPageEvent('pageshow', persisted: true);
-    lifecycleOk = lifecycleOk && !c1.isUnlocked;
+    lifecycleOk = lifecycleOk && !c1.isUnlocked && c1.requiresRevalidation;
     scenarios['lifecycle_visibility_pagehide_bfcache'] = lifecycleOk;
 
-    // 5. Logout ordering: synchronous lock before async logout finishes & survives throw.
+    // 5. Logout ordering: synchronous lock + revalidation gate before await & survives throw.
+    c1.revalidate(owner1);
     final logoutUnlock = await c1.unlock(
       context: owner1,
       descriptor: descriptor,
@@ -432,14 +663,22 @@ Future<void> _runMain() async {
     final gate = Completer<void>();
     final logoutFuture = c1.logout(
       sendLogout: (_) async {
-        lockedBeforeAwait =
-            !c1.isUnlocked && c1.status == VaultSessionStatus.locked;
+        lockedBeforeAwait = !c1.isUnlocked &&
+            c1.status == VaultSessionStatus.locked &&
+            c1.requiresRevalidation;
         await gate.future;
         throw StateError('synthetic logout failure');
       },
     );
-    final lockedSynchronously =
-        !c1.isUnlocked && c1.status == VaultSessionStatus.locked;
+    final lockedSynchronously = !c1.isUnlocked &&
+        c1.status == VaultSessionStatus.locked &&
+        c1.requiresRevalidation;
+    final spawnsAtLogout = c1Spawns;
+    final blockedDuringLogout = await c1.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
     gate.complete();
     var logoutThrew = false;
     try {
@@ -451,42 +690,104 @@ Future<void> _runMain() async {
         lockedSynchronously &&
         lockedBeforeAwait &&
         logoutThrew &&
+        blockedDuringLogout.failure == VaultFailure.sessionInvalidated &&
+        c1Spawns == spawnsAtLogout &&
         !c1.isUnlocked;
 
-    // 6. Owner/epoch switch + stale reply replay.
+    // 6. Owner/epoch switch + stale reply replay + stale requests blocked until revalidate.
+    c1.revalidate(owner1);
     final priorUnlock = await c1.unlock(
       context: owner1,
       descriptor: descriptor,
       phrase: phrase,
     );
-    final staleReply = capturedFirst?.capturedReplies
-        .whereType<WorkerUnlockedReply>()
-        .lastOrNull;
-    c1.bindContext(owner1Epoch2);
-    final lockedOnEpoch = !c1.isUnlocked;
-    if (staleReply != null) {
-      capturedFirst?.replay(staleReply);
+    var staleChecksOk = priorUnlock.unlocked && staleReply != null;
+    final events = <({
+      String name,
+      void Function() trigger,
+      VaultOwnerContext expectedContext,
+      VaultOwnerContext revalidateCtx,
+    })>[
+      (
+        name: 'epoch',
+        trigger: () => c1.onEpochChanged(owner1Epoch2),
+        expectedContext: owner1Epoch2,
+        revalidateCtx: owner1Epoch2,
+      ),
+      (
+        name: 'owner',
+        trigger: () => c1.onOwnerChanged(owner2),
+        expectedContext: owner2,
+        revalidateCtx: owner2,
+      ),
+      (
+        name: 'pagehide',
+        trigger: () => c1.onPageHide(),
+        expectedContext: owner2,
+        revalidateCtx: owner2,
+      ),
+      (
+        name: 'resume',
+        trigger: () {
+          c1.onPageHide();
+          c1.onPageShow(persisted: true);
+        },
+        expectedContext: owner2,
+        revalidateCtx: owner2,
+      ),
+    ];
+    for (final ev in events) {
+      final beforeSpawns = c1Spawns;
+      ev.trigger();
+      if (staleReply != null) capturedFirst?.replay(staleReply);
+      final res = await c1.unlock(
+        context: owner1,
+        descriptor: descriptor,
+        phrase: phrase,
+      );
+      staleChecksOk = staleChecksOk &&
+          !c1.isUnlocked &&
+          c1.requiresRevalidation &&
+          c1.context == ev.expectedContext &&
+          res.failure == VaultFailure.sessionInvalidated &&
+          c1Spawns == beforeSpawns;
     }
-    final stayedLockedAfterEpochReplay = !c1.isUnlocked;
-    c1.bindContext(owner2);
-    if (staleReply != null) {
-      capturedFirst?.replay(staleReply);
-    }
-    scenarios['owner_epoch_and_stale_reply'] = priorUnlock.unlocked &&
-        staleReply != null &&
-        lockedOnEpoch &&
-        stayedLockedAfterEpochReplay &&
-        !c1.isUnlocked;
+    final beforeInvSpawns = c1Spawns;
+    c1.onSessionInvalidated();
+    if (staleReply != null) capturedFirst?.replay(staleReply);
+    final resInv = await c1.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
+    c1.bindContext(owner1);
+    final resAfterBind = await c1.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: phrase,
+    );
+    staleChecksOk = staleChecksOk &&
+        !c1.isUnlocked &&
+        c1.requiresRevalidation &&
+        resInv.failure == VaultFailure.sessionInvalidated &&
+        resAfterBind.failure == VaultFailure.sessionInvalidated &&
+        c1Spawns == beforeInvSpawns;
+
+    scenarios['owner_epoch_and_stale_reply'] = staleChecksOk && !c1.isUnlocked;
+    scenarios['stale_requests_blocked_until_revalidated'] = staleChecksOk;
   } finally {
     hooks.detach();
     c1.dispose();
   }
 
-  // 2. Dedupe + busy (1 active worker, peakActiveJobs == 1).
+  // 2. Dedupe + same-length reversed busy + wrong-phrase busy (1 active worker).
   await _diag('s2_dedupe_start');
+  var c2Spawns = 0;
   final c2 = BrowserVaultController(
-    workerFactory: () =>
-        createBrowserVaultWorker(scriptUrl: '/vault_worker.js'),
+    workerFactory: () {
+      c2Spawns++;
+      return createBrowserVaultWorker(scriptUrl: '/vault_worker.js');
+    },
   );
   try {
     final f1 =
@@ -496,18 +797,29 @@ Future<void> _runMain() async {
       descriptor: descriptor,
       phrase: '  ${kFixturePhrase.map((w) => w.toUpperCase()).join('   ')}  ',
     );
-    final fBusy = c2.unlock(
+    final fBusySameLen = c2.unlock(
+      context: owner1,
+      descriptor: descriptor,
+      phrase: sameLenReversedPhrase,
+    );
+    final fBusyWrong = c2.unlock(
       context: owner1,
       descriptor: descriptor,
       phrase: wrongPhrase,
     );
-    final rBusy = await fBusy;
+    final rBusySameLen = await fBusySameLen;
+    final rBusyWrong = await fBusyWrong;
     final results = await Future.wait(<Future<VaultUnlockResult>>[f1, f2]);
     scenarios['dedupe_and_busy'] = results[0].unlocked &&
         results[1].unlocked &&
         results[1].deduplicated &&
-        !rBusy.unlocked &&
-        rBusy.failure == VaultFailure.busy &&
+        !rBusySameLen.unlocked &&
+        rBusySameLen.failure == VaultFailure.busy &&
+        rBusySameLen.sessionRef == null &&
+        !rBusyWrong.unlocked &&
+        rBusyWrong.failure == VaultFailure.busy &&
+        rBusyWrong.sessionRef == null &&
+        c2Spawns == 1 &&
         c2.peakActiveJobs == 1;
     metrics['peakActiveJobs'] = c2.peakActiveJobs;
     c2.lock();
@@ -600,21 +912,50 @@ Future<void> _runMain() async {
     c3.dispose();
   }
 
-  // 4. Cancel mid-production-KDF + fresh retry succeeds.
+  // 4. Deterministic cancel after worker reaches ready & receives unlock transfer.
   await _diag('s4_cancel_start');
+  final cancelWorkers = <_CapturingWorkerClient>[];
   final c4 = BrowserVaultController(
-    workerFactory: () =>
+    workerFactory: () {
+      final w = _CapturingWorkerClient(
         createBrowserVaultWorker(scriptUrl: '/vault_worker.js'),
+      );
+      cancelWorkers.add(w);
+      return w;
+    },
   );
   try {
     final pending =
         c4.unlock(context: owner1, descriptor: descriptor, phrase: phrase);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    final firstCancelWorker = cancelWorkers.single;
+    await firstCancelWorker.unlockDispatched.future
+        .timeout(const Duration(seconds: 10));
     final cancelSw = Stopwatch()..start();
     c4.cancel();
+    final terminatedSync = firstCancelWorker.terminated;
     final cancelled = await pending;
     cancelSw.stop();
     metrics['cancelSettleMs'] = cancelSw.elapsedMilliseconds;
+    metrics['deterministicCancelDispatched'] =
+        firstCancelWorker.unlockDispatched.isCompleted;
+
+    // Delayed synthetic matching unlock reply after termination must be ignored.
+    if (firstCancelWorker.lastJobId != null &&
+        firstCancelWorker.lastGeneration != null &&
+        firstCancelWorker.lastOwner != null &&
+        firstCancelWorker.lastEpoch != null &&
+        firstCancelWorker.lastSessionRef != null) {
+      firstCancelWorker.replay(
+        WorkerUnlockedReply(
+          jobId: firstCancelWorker.lastJobId!,
+          generation: firstCancelWorker.lastGeneration!,
+          owner: firstCancelWorker.lastOwner!,
+          epoch: firstCancelWorker.lastEpoch!,
+          sessionRef: firstCancelWorker.lastSessionRef!,
+        ),
+      );
+    }
+    final ignoredLateReply = !c4.isUnlocked;
 
     final retry = await c4.unlock(
         context: owner1, descriptor: descriptor, phrase: phrase);
@@ -633,9 +974,12 @@ Future<void> _runMain() async {
           reopenedCross.body == browserRoundtripNote.body &&
           reopenedCross.items.length == 1;
     }
-    scenarios['cancel_and_retry'] = !cancelled.unlocked &&
+    scenarios['cancel_and_retry'] = terminatedSync &&
+        ignoredLateReply &&
+        !cancelled.unlocked &&
         cancelled.failure == VaultFailure.cancelled &&
         retry.unlocked &&
+        cancelWorkers.length == 2 &&
         _contentMatches(opened, kFixtureProductionNotes.first) &&
         crossWorkerOk &&
         c4.peakActiveJobs == 1;
@@ -695,10 +1039,12 @@ Future<void> main() async {
   try {
     final path = _pathname.toDart;
     await _diag('boot_$path');
-    if (path == '/tab-b') {
-      await _runTabRole('tab-b');
+    if (path == '/tab-a') {
+      await _runTabA();
+    } else if (path == '/tab-b') {
+      await _runTabB();
     } else if (path == '/reopen') {
-      await _runTabRole('reopen');
+      await _runReopen();
     } else if (path == '/csp-blocked') {
       await _runCspBlocked();
     } else {
