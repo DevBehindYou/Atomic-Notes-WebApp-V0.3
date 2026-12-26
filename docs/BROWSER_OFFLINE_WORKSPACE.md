@@ -1,0 +1,64 @@
+# Professional Offline Workspace (C40)
+
+Explicit compile-time opt-in local-only Flutter Web workspace backed by
+`ProfileStore` and IndexedDB. Preserves the default development preview and the
+guarded `ATOMIC_WEB_WORKSPACE` pilot entry. Google sign-in, Drive sync, vault
+unlock UI, and backup activation remain disabled.
+
+## Build Flags & Combination Behavior
+
+`lib/main.dart` delegates to `selectBrowserEntry(...)`
+(`lib/platform/browser_entry.dart`):
+
+| `ATOMIC_WEB_WORKSPACE` | `ATOMIC_WEB_OFFLINE_WORKSPACE` | Selected entry |
+| --- | --- | --- |
+| unset / `false` | unset / `false` | `BrowserPreviewGate` (default development preview) |
+| `true` | unset / `false` | Existing guarded `browserWorkspace()` |
+| unset / `false` | `true` | `LocalWorkspaceApp` (device-local offline mode) |
+| `true` | `true` | `BrowserPreviewGate` (fails closed on conflicting flags) |
+
+Build command for the isolated C40 local workspace:
+
+```bash
+flutter build web --release --no-pub --dart-define=ATOMIC_WEB_OFFLINE_WORKSPACE=true
+```
+
+No runtime URL query, hash, `localStorage`, or UI input can enable or switch
+namespaces. Returning to the default build (`flutter build web --release --no-pub`)
+leaves local notes untouched inside the browser's IndexedDB database.
+
+## Storage Namespace & Durable Preconditions
+
+- Namespace: `kLocalWorkspaceOwner = 'atomic-notes-local-browser-workspace:v1:device-only'`,
+  `kLocalWorkspaceEpoch = 1` (`lib/platform/local_notes_store.dart`). Deliberately
+  non-UUID and isolated from signed-in account `ProfileStore` databases.
+- Reuses `ProfileStore`, `BrowserOwnerFence`, and `BrowserRecordBoundary` as-is
+  (no shared store edits, no silent clear/reseed, no in-memory fallback).
+- Zero auth, gateway, sync, Drive, or `localStorage`/`sessionStorage` calls.
+- Create reuses a draft UUID generated when the editor opens so duplicate clicks
+  and retries after transient errors cannot create duplicate records.
+- Edit and delete re-read the current snapshot, verify exact preconditions
+  (`id`, `kind`, `locked`, `deleted`, `contentSig`, `updatedAt`,
+  `serverVersion`, `pinned`, `important`), and commit through
+  `BrowserOwnerFence.compareAndCommit`. Deletions write durable tombstones
+  (`deleted: true`). Stale edits and stale deletes fail with `conflict` or
+  `deletedOrMissing`, keeping both the newer record and the user's draft intact
+  (with `Reload newer version` and `Save as copy` recovery actions).
+- **Locked notes (`remoteProtected || payload != null`):** `title`, `body`, and
+  `items` are stripped inside `LocalProfileNotesStore._toRecord` so protected
+  content never enters widget memory or semantics. Edit and delete are disabled.
+- **Unsupported notes (exceeding `300` title chars, `262,144` body chars, `100`
+  checklist items, or `2,000` chars per item):** marked read-only so nothing is
+  silently truncated or converted.
+
+## Offline Boundary & Limitations
+
+- C40 supports **API-offline** operation once frontend static assets are loaded
+  (zero `/api/*` requests required to start, create, edit, delete, or reopen).
+- C40 does **not** add a Service Worker or claim cold uncached URL installs
+  without available frontend assets (`coldUncachedUrlSupported: false`).
+- Local notes live in browser site data; clearing browser data removes them.
+- Reserved-namespace separation assumes authenticated account IDs are UUIDs (as
+  enforced by the server); a future shared-store PR could add a separate
+  `atomic.local.v1.*` DB prefix if arbitrary non-UUID owner strings are ever
+  introduced.
