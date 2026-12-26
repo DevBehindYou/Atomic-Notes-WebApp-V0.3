@@ -82,3 +82,26 @@ browser, OS, text-editing, and IME conflicts:
 No single-letter, `Alt+letter`, or `Delete`/`Backspace` note-removal bindings
 are registered. Browser shortcuts (`Ctrl/Cmd+F`, `T`, `W`, `L`, `R`, zoom) and
 text-editing shortcuts (selection, clipboard, undo/redo, carets) stay intact.
+
+## Search & Organization Filters (C42)
+
+- **Search field (`Search notes`)**: searches `title`, `body`, and checklist
+  item text in memory using case-insensitive whitespace-collapsed matching
+  (Unicode letters/diacritics and punctuation preserved; stored strings untouched).
+- **Derived inline `#tags`**: the portable note model has no separate `tags`
+  field. Hashtags matching `(?:^|[^\p{L}\p{N}_#])#([\p{L}\p{N}][\p{L}\p{N}_-]*)`
+  (Unicode) are derived strictly in memory from plaintext fields and never
+  written back or rendered as a per-tag chip strip. `#tag` queries match derived
+  tag prefixes independently from substring matching (`#work` matches `#work`
+  and `#workshop`, excluding `homework`, `foo#work`, URL fragments, `## heading`,
+  and bare `#`).
+- **Filters**: `All`, `Notes`, `To-dos`, `Pinned`, and `Important` combine with
+  logical `AND` alongside any search query. Results keep pinned-first,
+  newest-first, ascending-ID tie-breaker ordering.
+- **Privacy & freshness**: tombstones, locked notes, and unsupported records are
+  never indexed and never contribute to results, derived tags, or filtered
+  counts. Existing protected placeholders stay visible only in the unfiltered
+  list. Search and filter actions never write to IndexedDB or discard active
+  drafts. Derived index state is rebuilt on snapshot updates and cleared on
+  unavailable storage or dispose; monotonic `queryRevision`/`snapshotRevision`
+  guards reject stale results.

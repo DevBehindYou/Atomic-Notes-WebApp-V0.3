@@ -7,6 +7,7 @@ import '../theme/editorial.dart';
 import 'local_notes_store.dart';
 import 'local_notes_store_client.dart';
 import 'local_workspace_commands.dart';
+import 'local_workspace_search.dart';
 
 /// Root widget for the explicit opt-in offline browser workspace (C40/C41).
 ///
@@ -109,7 +110,12 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
 
   LocalNotesStore? _store;
   _LoadPhase _phase = _LoadPhase.loading;
-  LocalNotesSnapshot _snapshot = LocalNotesSnapshot(const <LocalNoteRecord>[]);
+  LocalSearchQuery _searchQuery = const LocalSearchQuery();
+  int _snapshotRevision = 0;
+  int _queryRevision = 0;
+  LocalWorkspaceSearchIndex _searchIndex = LocalWorkspaceSearchIndex.empty();
+  LocalSearchResult _searchResult = LocalSearchResult.empty();
+  String _lastSearchText = '';
   String? _statusMessage;
   String? _errorMessage;
   bool _busy = false;
@@ -121,6 +127,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   _EditorSession? _activeEditor;
   final ValueNotifier<bool> _editorDirty = ValueNotifier<bool>(false);
   final ScrollController _listScrollController = ScrollController();
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFieldFocus = FocusNode(debugLabel: 'c42-search');
   final FocusNode _newTextButtonFocus = FocusNode(debugLabel: 'c41-new-text');
   final FocusNode _newChecklistButtonFocus =
       FocusNode(debugLabel: 'c41-new-checklist');
@@ -131,9 +139,12 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   String? _returnNoteId;
   NoteKind _returnKind = NoteKind.text;
 
+  List<LocalNoteRecord> get _visibleListNotes => _searchResult.items;
+
   @override
   void initState() {
     super.initState();
+    _searchController.addListener(_onSearchTextChanged);
     _loadWorkspace();
   }
 
@@ -142,6 +153,11 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     _disposed = true;
     _generation++;
     _scrollGen++;
+    _searchIndex = LocalWorkspaceSearchIndex.empty();
+    _searchResult = LocalSearchResult.empty();
+    _searchController.removeListener(_onSearchTextChanged);
+    _searchController.dispose();
+    _searchFieldFocus.dispose();
     for (final node in _noteFocusNodes.values) {
       node.dispose();
     }
@@ -155,6 +171,79 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     _store?.close();
     _store = null;
     super.dispose();
+  }
+
+  void _rebuildIndexAndSearch(LocalNotesSnapshot snap) {
+    final snapRev = ++_snapshotRevision;
+    _searchIndex = LocalWorkspaceSearchIndex.fromSnapshot(
+      snap,
+      snapshotRevision: snapRev,
+    );
+    final candidate = _searchIndex.evaluate(_searchQuery);
+    if (shouldApplySearchResult(
+      candidate: candidate,
+      currentQueryRevision: _queryRevision,
+      currentSnapshotRevision: _snapshotRevision,
+    )) {
+      _searchResult = candidate;
+    }
+  }
+
+  void _clearDerivedSearch() {
+    final snapRev = ++_snapshotRevision;
+    _searchIndex = LocalWorkspaceSearchIndex.empty(snapshotRevision: snapRev);
+    _searchResult = LocalSearchResult.empty(
+      queryRevision: _queryRevision,
+      snapshotRevision: snapRev,
+      hasActiveCriteria: _searchQuery.hasActiveCriteria,
+    );
+  }
+
+  void _applySearchQuery(LocalSearchQuery next) {
+    final rev = ++_queryRevision;
+    final stamped = next.copyWith(queryRevision: rev);
+    final candidate = _searchIndex.evaluate(stamped);
+    setState(() {
+      _searchQuery = stamped;
+      if (shouldApplySearchResult(
+        candidate: candidate,
+        currentQueryRevision: _queryRevision,
+        currentSnapshotRevision: _snapshotRevision,
+      )) {
+        _searchResult = candidate;
+      }
+    });
+  }
+
+  void _onSearchTextChanged() {
+    if (_searchController.text == _lastSearchText) return;
+    _lastSearchText = _searchController.text;
+    _applySearchQuery(_searchQuery.copyWith(text: _lastSearchText));
+  }
+
+  void _clearSearchText() {
+    if (_searchController.text.isEmpty) return;
+    _lastSearchText = '';
+    _searchController.clear();
+    _applySearchQuery(_searchQuery.copyWith(text: ''));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed && mounted && _searchFieldFocus.context != null) {
+        _searchFieldFocus.requestFocus();
+      }
+    });
+  }
+
+  void _resetSearchAndFilters() {
+    _lastSearchText = '';
+    if (_searchController.text.isNotEmpty) {
+      _searchController.clear();
+    }
+    _applySearchQuery(const LocalSearchQuery());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed && mounted && _searchFieldFocus.context != null) {
+        _searchFieldFocus.requestFocus();
+      }
+    });
   }
 
   void _syncNoteFocusNodes(LocalNotesSnapshot snap) {
@@ -176,7 +265,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   }
 
   List<String> _editableNoteIds() => <String>[
-        for (final note in _snapshot.visibleNotes)
+        for (final note in _visibleListNotes)
           if (note.isEditable) note.id,
       ];
 
@@ -203,6 +292,12 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
         _focusNoteById(preferredNoteId, fallbackKind: fallbackKind);
         return;
       }
+    }
+    if (_searchQuery.hasActiveCriteria &&
+        _searchFieldFocus.context != null &&
+        _searchFieldFocus.canRequestFocus) {
+      _searchFieldFocus.requestFocus();
+      return;
     }
     _fallbackCreateNode(fallbackKind)?.requestFocus();
   }
@@ -234,7 +329,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       _fallbackCreateNode(fallbackKind)?.requestFocus();
       return;
     }
-    final visible = _snapshot.visibleNotes;
+    final visible = _visibleListNotes;
     final idx = visible.indexWhere((n) => n.id == id);
     if (idx < 0) {
       _fallbackCreateNode(fallbackKind)?.requestFocus();
@@ -302,20 +397,22 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       final snap = await store.readSnapshot();
       if (_disposed || opGen != _generation) return;
       setState(() {
-        _snapshot = snap;
         _syncNoteFocusNodes(snap);
+        _rebuildIndexAndSearch(snap);
         _phase = _LoadPhase.ready;
         _errorMessage = null;
       });
     } on LocalStoreException catch (error) {
       if (_disposed || opGen != _generation) return;
       setState(() {
+        _clearDerivedSearch();
         _phase = _LoadPhase.unavailable;
         _errorMessage = _describeFailure(error.code);
       });
     } catch (_) {
       if (_disposed || opGen != _generation) return;
       setState(() {
+        _clearDerivedSearch();
         _phase = _LoadPhase.unavailable;
         _errorMessage =
             'Local browser storage could not be opened. Check site data settings and retry.';
@@ -338,8 +435,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       final snap = await store.readSnapshot();
       if (_disposed || opGen != _generation) return;
       setState(() {
-        _snapshot = snap;
         _syncNoteFocusNodes(snap);
+        _rebuildIndexAndSearch(snap);
         _phase = _LoadPhase.ready;
         _statusMessage = 'Refreshed from this browser.';
       });
@@ -569,8 +666,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       _editorDirty.value = false;
       final savedRecord = updated.byId(targetId);
       setState(() {
-        _snapshot = updated;
         _syncNoteFocusNodes(updated);
+        _rebuildIndexAndSearch(updated);
         _statusMessage = saveAsCopy
             ? 'Saved as a copy in this browser.'
             : 'Saved in this browser.';
@@ -617,8 +714,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
           session.original == null ? null : snap.byId(session.original!.id);
       _editorDirty.value = false;
       setState(() {
-        _snapshot = snap;
         _syncNoteFocusNodes(snap);
+        _rebuildIndexAndSearch(snap);
         if (fresh != null && fresh.isEditable) {
           _returnNoteId = fresh.id;
           _returnKind = fresh.kind;
@@ -714,8 +811,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       _editorDirty.value = false;
       final closedActive = _activeEditor?.original?.id == record.id;
       setState(() {
-        _snapshot = updated;
         _syncNoteFocusNodes(updated);
+        _rebuildIndexAndSearch(updated);
         if (closedActive) {
           _activeEditor = null;
         }
@@ -1070,17 +1167,121 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     );
   }
 
+  Widget _buildSearchAndFilters() {
+    final activeFilter = _searchQuery.filter;
+    final hasText = _searchController.text.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        TextField(
+          focusNode: _searchFieldFocus,
+          controller: _searchController,
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            labelText: 'Search notes',
+            hintText: 'Title, text, checklist, or #tag',
+            isDense: true,
+            prefixIcon: const Icon(Icons.search, size: 18),
+            suffixIcon: hasText
+                ? IconButton(
+                    tooltip: 'Clear search',
+                    onPressed: _clearSearchText,
+                    icon: const Icon(Icons.close, size: 18),
+                  )
+                : null,
+          ),
+        ),
+        const SizedBox(height: AppSpace.sm),
+        Wrap(
+          spacing: AppSpace.xs,
+          runSpacing: AppSpace.xs,
+          children: <Widget>[
+            _buildTypeChip('All', LocalNoteFilter.all, activeFilter),
+            _buildTypeChip('Notes', LocalNoteFilter.notes, activeFilter),
+            _buildTypeChip('To-dos', LocalNoteFilter.todos, activeFilter),
+            _buildFlagChip(
+              'Pinned',
+              selected: _searchQuery.pinnedOnly,
+              onSelected: (value) => _applySearchQuery(
+                _searchQuery.copyWith(pinnedOnly: value),
+              ),
+            ),
+            _buildFlagChip(
+              'Important',
+              selected: _searchQuery.importantOnly,
+              onSelected: (value) => _applySearchQuery(
+                _searchQuery.copyWith(importantOnly: value),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTypeChip(
+    String label,
+    LocalNoteFilter value,
+    LocalNoteFilter active,
+  ) {
+    final selected = value == active;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      selectedColor: AppColors.ink,
+      backgroundColor: AppColors.surfaceLowest,
+      labelStyle: AppType.labelMono.copyWith(
+        color: selected ? Colors.white : AppColors.ink,
+      ),
+      side: BorderSide(
+        color: selected ? AppColors.ink : AppColors.outlineVariant,
+        width: AppStroke.rule,
+      ),
+      onSelected: (isSelected) {
+        if (isSelected && value != active) {
+          _applySearchQuery(_searchQuery.copyWith(filter: value));
+        }
+      },
+    );
+  }
+
+  Widget _buildFlagChip(
+    String label, {
+    required bool selected,
+    required ValueChanged<bool> onSelected,
+  }) {
+    return FilterChip(
+      label: Text(label),
+      selected: selected,
+      showCheckmark: true,
+      checkmarkColor: Colors.white,
+      visualDensity: VisualDensity.compact,
+      selectedColor: AppColors.signal,
+      backgroundColor: AppColors.surfaceLowest,
+      labelStyle: AppType.labelMono.copyWith(
+        color: selected ? Colors.white : AppColors.ink,
+      ),
+      side: BorderSide(
+        color: selected ? AppColors.signal : AppColors.outlineVariant,
+        width: AppStroke.rule,
+      ),
+      onSelected: onSelected,
+    );
+  }
+
   Widget _buildListPane() {
-    final visible = _snapshot.visibleNotes;
+    final visible = _visibleListNotes;
+    final filtered = _searchResult.hasActiveCriteria;
     return Shortcuts(
       shortcuts: buildLocalNoteListShortcuts(),
       child: Actions(
         actions: <Type, Action<Intent>>{
-          MoveLocalNoteFocusIntent: CallbackAction<MoveLocalNoteFocusIntent>(
-            onInvoke: (intent) {
-              _moveNoteListFocus(intent.move);
-              return null;
-            },
+          MoveLocalNoteFocusIntent: _ScopedListMoveAction(
+            isEnabledCheck: () =>
+                !_searchFieldFocus.hasFocus && _editableNoteIds().isNotEmpty,
+            onMove: _moveNoteListFocus,
           ),
         },
         child: CustomScrollView(
@@ -1089,9 +1290,9 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpace.md,
+                AppSpace.sm + 4,
                 AppSpace.md,
-                AppSpace.md,
-                AppSpace.sm,
+                AppSpace.xs + 2,
               ),
               sliver: SliverToBoxAdapter(
                 child: Column(
@@ -1099,7 +1300,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                   children: <Widget>[
                     _buildLocalNotice(),
                     _buildStatusBanner(),
-                    const SizedBox(height: AppSpace.md),
+                    const SizedBox(height: AppSpace.sm),
                     Wrap(
                       spacing: AppSpace.sm,
                       runSpacing: AppSpace.sm,
@@ -1120,38 +1321,69 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: AppSpace.md),
-                    SectionHeader('Notes (${visible.length})'),
+                    const SizedBox(height: AppSpace.sm),
+                    _buildSearchAndFilters(),
+                    const SizedBox(height: AppSpace.sm),
+                    SectionHeader(
+                      filtered
+                          ? 'Results (${visible.length})'
+                          : 'Notes (${visible.length})',
+                    ),
                   ],
                 ),
               ),
             ),
             if (visible.isEmpty)
-              const SliverPadding(
-                padding: EdgeInsets.fromLTRB(
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
                   AppSpace.md,
                   AppSpace.xs,
                   AppSpace.md,
                   AppSpace.lg,
                 ),
                 sliver: SliverToBoxAdapter(
-                  child: EditorialModule(
-                    fill: AppColors.surfaceLowest,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        MonoLabel('EMPTY'),
-                        SizedBox(height: AppSpace.xs),
-                        Text('No local notes yet.',
-                            style: AppType.bodyMedium15),
-                        SizedBox(height: AppSpace.xs),
-                        Text(
-                          'Use Text note or Checklist above to create your first note in this browser.',
-                          style: AppType.bodySm,
+                  child: filtered
+                      ? EditorialModule(
+                          fill: AppColors.surfaceLowest,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              const MonoLabel('NO MATCHES'),
+                              const SizedBox(height: AppSpace.xs),
+                              const Text(
+                                'No matching notes.',
+                                style: AppType.bodyMedium15,
+                              ),
+                              const SizedBox(height: AppSpace.xs),
+                              const Text(
+                                'Try a different search term or reset your active filters.',
+                                style: AppType.bodySm,
+                              ),
+                              const SizedBox(height: AppSpace.sm),
+                              OutlinedButton(
+                                onPressed: _resetSearchAndFilters,
+                                child: const Text('Reset search and filters'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : const EditorialModule(
+                          fill: AppColors.surfaceLowest,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              MonoLabel('EMPTY'),
+                              SizedBox(height: AppSpace.xs),
+                              Text('No local notes yet.',
+                                  style: AppType.bodyMedium15),
+                              SizedBox(height: AppSpace.xs),
+                              Text(
+                                'Use Text note or Checklist above to create your first note in this browser.',
+                                style: AppType.bodySm,
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
-                  ),
                 ),
               )
             else
@@ -1276,6 +1508,25 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       onCancel: () => _closeEditor(),
       onReloadNewer: () => _reloadNewerForEditor(session),
     );
+  }
+}
+
+class _ScopedListMoveAction extends Action<MoveLocalNoteFocusIntent> {
+  _ScopedListMoveAction({
+    required this.isEnabledCheck,
+    required this.onMove,
+  });
+
+  final bool Function() isEnabledCheck;
+  final ValueChanged<LocalNoteListMove> onMove;
+
+  @override
+  bool isEnabled(MoveLocalNoteFocusIntent intent) => isEnabledCheck();
+
+  @override
+  Object? invoke(MoveLocalNoteFocusIntent intent) {
+    onMove(intent.move);
+    return null;
   }
 }
 

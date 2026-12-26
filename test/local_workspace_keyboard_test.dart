@@ -409,6 +409,8 @@ void main() {
     await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.text('First note'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('First note'));
     await tester.pumpAndSettle();
     await tester.enterText(
