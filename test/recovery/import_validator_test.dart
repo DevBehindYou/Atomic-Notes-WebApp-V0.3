@@ -209,8 +209,14 @@ void main() {
       expect(locked.encrypted, isTrue);
       expect(locked.canRestore, isFalse);
       expect(
-        [locked.total, locked.added, locked.issues, locked.digest],
-        [0, isEmpty, isEmpty, isNull],
+        [
+          locked.total,
+          locked.added,
+          locked.issues,
+          locked.digest,
+          locked.localPreimages,
+        ],
+        [0, isEmpty, isEmpty, isNull, isEmpty],
       );
       expect(local.reads, 0);
       final unlocked = await _inspect(bytes, local: local, key: key);

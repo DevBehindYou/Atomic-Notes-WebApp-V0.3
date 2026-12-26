@@ -863,7 +863,164 @@ void main() {
       expect(store.staging, isEmpty);
       expect(store.backups, isEmpty);
     });
+
+    test(
+        'edit after review and before backup keeps newer edit and review backup',
+        () async {
+      final device = _device();
+      final originalB = Map<String, Object?>.of(device[_b]!);
+      final store = _Store(device);
+      final bytes = await _archive(sources: [
+        ArchiveSource(_note(_b, 'B archive')),
+        ArchiveSource(_note(_e, 'E new')),
+      ]);
+      final approved = await _approve(bytes);
+      final reviewedRecords = <String, Map<String, Object?>?>{
+        _b: Map.of(originalB),
+        _e: null,
+      };
+      final stagedStore = _StageHookStore(
+        store,
+        afterStage: (id) async {
+          if (id == _b) {
+            store.target[_b] = {
+              ..._note(_b, 'B edited during staging').toPortable(),
+              'dirty': true,
+              'remoteProtected': false,
+              'writeRetry': false,
+              'serverVersion': 0,
+              'syncedSig': '',
+            };
+          } else if (id == _e) {
+            store.target[_e] = {
+              ..._note(_e, 'E created during staging').toPortable(),
+              'dirty': true,
+              'remoteProtected': false,
+              'writeRetry': false,
+              'serverVersion': 0,
+              'syncedSig': '',
+            };
+          }
+        },
+      );
+      final result = await RestoreCoordinator(stagedStore).restore(
+        () => ArchiveByteSource.bytes(bytes),
+        approved: approved,
+        local: _View(store),
+        choices: {_b: ConflictChoice.useArchive},
+        reviewedRecords: reviewedRecords,
+      );
+      expect(result.written, isEmpty);
+      expect(result.preserved, unorderedEquals([_e, _b]));
+      expect(store.target[_b]!['title'], 'B edited during staging');
+      expect(store.target[_b]!['dirty'], isTrue);
+      expect(store.backups[result.operationId]![_b], originalB);
+      expect(store.target[_e]!['title'], 'E created during staging');
+      expect(store.target[_e]!['dirty'], isTrue);
+      expect(
+        store.backups[result.operationId]!.containsKey(_e) &&
+            store.backups[result.operationId]![_e] == null,
+        isTrue,
+      );
+      expect(
+        store.reconciliations[result.operationId]![_b]!['outcome'],
+        'preservedNewerEdit',
+      );
+      expect(
+        store.reconciliations[result.operationId]![_e]!['outcome'],
+        'preservedNewerEdit',
+      );
+      expect(store.marker, isNull);
+    });
+
+    test('local edit between inspect and restore refuses before staging',
+        () async {
+      final device = _device();
+      final store = _Store(device);
+      final bytes =
+          await _archive(sources: [ArchiveSource(_note(_b, 'B arch'))]);
+      final approved = await _approve(bytes);
+      // Mutate target after approval before calling restore().
+      store.target[_b]!['title'] = 'B changed before restore';
+      await expectLater(
+        RestoreCoordinator(store).restore(
+          () => ArchiveByteSource.bytes(bytes),
+          approved: approved,
+          local: _View(store),
+          choices: {_b: ConflictChoice.useArchive},
+        ),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(store.writes, isEmpty);
+      expect(store.marker, isNull);
+    });
   });
+}
+
+class _StageHookStore implements RestoreStore {
+  _StageHookStore(this._inner, {this.afterStage});
+  final _Store _inner;
+  final Future<void> Function(String id)? afterStage;
+
+  @override
+  Future<Map<String, Object?>?> current(String id) => _inner.current(id);
+  @override
+  Future<RestoreMarker?> readMarker() => _inner.readMarker();
+  @override
+  Future<bool> claimMarker(RestoreMarker marker) => _inner.claimMarker(marker);
+  @override
+  Future<bool> transitionMarker(RestoreMarker expected, RestoreMarker next) =>
+      _inner.transitionMarker(expected, next);
+  @override
+  Future<bool> clearMarkerIfMatches(RestoreMarker expected) =>
+      _inner.clearMarkerIfMatches(expected);
+  @override
+  Future<StagingLockResult<T>> withStagingLock<T>(
+    String op,
+    Future<T> Function() action,
+  ) =>
+      _inner.withStagingLock(op, action);
+  @override
+  Future<void> stage(String op, String id, Map<String, Object?> record) async {
+    await _inner.stage(op, id, record);
+    await afterStage?.call(id);
+  }
+
+  @override
+  Future<Map<String, Object?>?> staged(String op, String id) =>
+      _inner.staged(op, id);
+  @override
+  Future<void> discardStaged(String op) => _inner.discardStaged(op);
+  @override
+  Future<void> discardBackups(String op) => _inner.discardBackups(op);
+  @override
+  Future<BackupEntry?> readBackup(String op, String id) =>
+      _inner.readBackup(op, id);
+  @override
+  Future<void> backup(String op, String id, Map<String, Object?>? prev) =>
+      _inner.backup(op, id, prev);
+  @override
+  Future<void> recordReconciliation(
+    String op,
+    String id,
+    Map<String, Object?> stagedRecord,
+    Map<String, Object?> observedRecord, {
+    String outcome = 'preservedNewerEdit',
+  }) =>
+      _inner.recordReconciliation(
+        op,
+        id,
+        stagedRecord,
+        observedRecord,
+        outcome: outcome,
+      );
+  @override
+  Future<bool> putIfMatches(
+    String id, {
+    required Map<String, Object?>? expected,
+    required Map<String, Object?> record,
+  }) =>
+      _inner.putIfMatches(id, expected: expected, record: record);
 }
 
 class _HookStore implements RestoreStore {

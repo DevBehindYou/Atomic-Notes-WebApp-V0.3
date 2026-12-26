@@ -983,6 +983,231 @@ void main() {
       tabB.close();
     }
   });
+
+  test(
+      'edit after approval and before baseline capture preserves newer dirty edit',
+      () async {
+    final owner = 'c34-test-preimage-edit-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final first = await ProfileStore.open(ctx);
+    final second = await ProfileStore.open(ctx);
+    final stage = await BrowserRestoreStageStore.open(
+      profileStore: first,
+      expectedOwner: owner,
+    );
+    final id1 = _uuid(701);
+    final id2 = _uuid(702);
+    ProfileNote note(String id, String body) => ProfileNote(
+          id: id,
+          createdAt: _ts,
+          updatedAt: _ts,
+          body: body,
+          dirty: true,
+        );
+    try {
+      await first.commit(
+        await first.read(),
+        [note(id1, 'reviewed device version'), note(id2, 'unchanged device 2')],
+      );
+      final target = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: id1,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'archive version',
+            ),
+          ),
+          ArchiveSource(
+            PortableNote(
+              id: id2,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'archive 2',
+            ),
+          ),
+        ],
+      );
+      final bytes = target.committed!;
+      final adapter = BrowserBackupAdapter(
+        store: first,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stage,
+          onStage: (id) async {
+            if (id == id1) {
+              // Edit after staged row is written and before backup runs.
+              await second.commit(
+                await second.read(),
+                [note(id1, 'newer dirty edit')],
+              );
+            }
+          },
+        ),
+      );
+      final approved = await adapter.inspect(ArchiveByteSource.bytes(bytes));
+      expect(approved.conflicts, unorderedEquals([id1, id2]));
+      final result = await adapter.restore(
+        () => ArchiveByteSource.bytes(bytes),
+        approved: approved,
+        choices: {
+          id1: ConflictChoice.useArchive,
+          id2: ConflictChoice.useArchive,
+        },
+      );
+      expect(result.written, [id2]);
+      expect(result.preserved, [id1]);
+      final notes = (await second.read()).notes;
+      expect(notes[id1]?.body, 'newer dirty edit');
+      expect(notes[id1]?.dirty, isTrue);
+      expect(notes[id2]?.body, 'archive 2');
+      expect(await stage.readMarker(), isNull);
+      final backups = await stage.readBackups(result.operationId);
+      expect(backups?[id1]?['body'], 'reviewed device version');
+      final recon = await stage.readReconciliations(result.operationId);
+      expect(recon?[id1]?['outcome'], 'preservedNewerEdit');
+      expect((recon?[id1]?['staged'] as Map)['body'], 'archive version');
+    } finally {
+      stage.close();
+      first.close();
+      second.close();
+    }
+  });
+
+  test(
+      'row created under reviewed-as-absent id is preserved or refused as stale',
+      () async {
+    final owner = 'c34-test-preimage-new-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final first = await ProfileStore.open(ctx);
+    final second = await ProfileStore.open(ctx);
+    final stage = await BrowserRestoreStageStore.open(
+      profileStore: first,
+      expectedOwner: owner,
+    );
+    final idAbsent = _uuid(801);
+    final idControl = _uuid(802);
+    ProfileNote note(String id, String body) => ProfileNote(
+          id: id,
+          createdAt: _ts,
+          updatedAt: _ts,
+          body: body,
+          dirty: true,
+        );
+    try {
+      final target = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: idAbsent,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'archive new 1',
+            ),
+          ),
+          ArchiveSource(
+            PortableNote(
+              id: idControl,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'archive new 2',
+            ),
+          ),
+        ],
+      );
+      final bytes = target.committed!;
+      // Case 1: created after stage() before backup capture -> preserved.
+      final adapter = BrowserBackupAdapter(
+        store: first,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stage,
+          onStage: (id) async {
+            if (id == idAbsent) {
+              await second.commit(
+                await second.read(),
+                [note(idAbsent, 'created concurrently')],
+              );
+            }
+          },
+        ),
+      );
+      final approved = await adapter.inspect(ArchiveByteSource.bytes(bytes));
+      expect(approved.added, unorderedEquals([idAbsent, idControl]));
+      final result = await adapter.restore(
+        () => ArchiveByteSource.bytes(bytes),
+        approved: approved,
+      );
+      expect(result.written, [idControl]);
+      expect(result.preserved, [idAbsent]);
+      final notes = (await second.read()).notes;
+      expect(notes[idAbsent]?.body, 'created concurrently');
+      expect(notes[idAbsent]?.dirty, isTrue);
+      expect(notes[idControl]?.body, 'archive new 2');
+      final backups = await stage.readBackups(result.operationId);
+      expect(
+          backups!.containsKey(idAbsent) && backups[idAbsent] == null, isTrue);
+      expect(
+        (await stage.readReconciliations(result.operationId))?[idAbsent]
+            ?['outcome'],
+        'preservedNewerEdit',
+      );
+      expect(await stage.readMarker(), isNull);
+
+      // Case 2: created between inspect() and restore() -> refused as stale.
+      final idStale = _uuid(803);
+      final staleTarget = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        staleTarget,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: idStale,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'archive stale',
+            ),
+          ),
+        ],
+      );
+      final staleBytes = staleTarget.committed!;
+      final staleAdapter = BrowserBackupAdapter(
+        store: first,
+        expectedOwner: owner,
+        stageStore: stage,
+      );
+      final staleApproved =
+          await staleAdapter.inspect(ArchiveByteSource.bytes(staleBytes));
+      expect(staleApproved.added, [idStale]);
+      await second.commit(
+        await second.read(),
+        [note(idStale, 'created before restore')],
+      );
+      await expectLater(
+        staleAdapter.restore(
+          () => ArchiveByteSource.bytes(staleBytes),
+          approved: staleApproved,
+        ),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(
+        (await second.read()).notes[idStale]?.body,
+        'created before restore',
+      );
+      expect(await stage.readMarker(), isNull);
+    } finally {
+      stage.close();
+      first.close();
+      second.close();
+    }
+  });
 }
 
 final class _ObservedStage implements RestoreStore {

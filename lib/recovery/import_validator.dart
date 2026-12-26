@@ -43,6 +43,7 @@ class ImportPreview {
     this.conflicts = const [],
     this.issues = const [],
     this.digest,
+    this.localPreimages = const {},
   });
 
   factory ImportPreview.locked() =>
@@ -77,6 +78,11 @@ class ImportPreview {
   /// [archiveDigest]. Null for a locked preview. Restore proceeds only for an
   /// archive with this same digest.
   final String? digest;
+
+  /// Canonical portable SHA-256 digest of each local note seen when this
+  /// preview was created (`null` means the note was absent). Contains hashes
+  /// only — never titles, bodies, or images — and is empty for locked previews.
+  final Map<String, String?> localPreimages;
 
   /// Restore may be offered only for a fully validated, unlocked archive.
   bool get canRestore => !locked && issues.isEmpty;
@@ -451,6 +457,7 @@ abstract final class ImportValidator {
     final unchanged = <String>[];
     final conflicts = <String>[];
     final issues = <ImportIssue>[];
+    final localPreimages = <String, String?>{};
     for (final entry in manifest.entries) {
       final archived = await reader.readEntry(entry);
       final note = archived.note;
@@ -471,6 +478,8 @@ abstract final class ImportValidator {
           ),
         );
         existing == null ? added.add(note.id) : conflicts.add(note.id);
+        localPreimages[note.id] =
+            existing == null ? null : _portablePreimageDigest(existing);
         continue;
       }
       if (note.kind == NoteKind.todo) checklists++;
@@ -483,10 +492,12 @@ abstract final class ImportValidator {
       }
       if (existing == null) {
         added.add(note.id);
+        localPreimages[note.id] = null;
       } else if (existing.contentSig == note.contentSig) {
         unchanged.add(note.id);
       } else {
         conflicts.add(note.id);
+        localPreimages[note.id] = _portablePreimageDigest(existing);
       }
     }
     await reader.readTrailer(manifest);
@@ -506,8 +517,26 @@ abstract final class ImportValidator {
       conflicts: List.unmodifiable(conflicts),
       issues: List.unmodifiable(issues),
       digest: digest,
+      localPreimages: Map<String, String?>.unmodifiable(localPreimages),
     );
   }
+}
+
+Object? _canonicalPortable(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    return {for (final k in keys) k: _canonicalPortable(value[k])};
+  }
+  if (value is List) {
+    return [for (final item in value) _canonicalPortable(item)];
+  }
+  return value;
+}
+
+String _portablePreimageDigest(PortableNote note) {
+  final bytes = utf8.encode(jsonEncode(_canonicalPortable(note.toPortable())));
+  final digest = const DartSha256().hashSync(bytes).bytes;
+  return [for (final b in digest) b.toRadixString(16).padLeft(2, '0')].join();
 }
 
 /// Hex SHA-256 over an archive's header digest and its manifest frame exactly

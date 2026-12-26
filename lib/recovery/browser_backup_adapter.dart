@@ -681,6 +681,12 @@ final class BrowserBackupAdapter {
         'Pending cloud edits exist. Settle them before restoring.',
       );
     }
+    final reviewedRecords = Map<String, Map<String, Object?>?>.unmodifiable({
+      for (final id in {...approved.added, ...approved.conflicts})
+        id: before.notes[id] == null
+            ? null
+            : BrowserRestoreStageStore._profileLocalRecord(before.notes[id]!),
+    });
     return _withStage((stage) {
       final coordinator = RestoreCoordinator(stage, random: _random);
       return coordinator.restore(
@@ -688,6 +694,7 @@ final class BrowserBackupAdapter {
         approved: approved,
         local: ProfileLocalNotesView(before),
         choices: choices,
+        reviewedRecords: reviewedRecords,
         key: key,
         cancel: cancel,
         preflight: (planned) => _preflightCapacity(before, planned),

@@ -261,6 +261,11 @@ class RestoreCoordinator {
   /// must be exactly that archive, on every read; a changed or replaced
   /// archive is refused before anything is written.
   ///
+  /// Optional [reviewedRecords] supplies the exact immutable local device
+  /// records (including sync metadata; `null` means expected absent) captured
+  /// when [local] was reviewed for conflict decisions. When supplied, restore
+  /// binds its write-once backup and conditional commit preimage directly to
+  /// [reviewedRecords] without re-sampling live storage during staging.
   /// Optional [preflight] runs after the archive is verified against
   /// [approved] and before the `staging` marker is claimed, so target-specific
   /// checks (owner binding, pending outbox, capacity) refuse without writing.
@@ -271,6 +276,7 @@ class RestoreCoordinator {
     required ImportPreview approved,
     required LocalNotesView local,
     Map<String, ConflictChoice> choices = const {},
+    Map<String, Map<String, Object?>?>? reviewedRecords,
     ArchiveKey? key,
     ExportCancel? cancel,
     Future<void> Function(List<PortableNote> planned)? preflight,
@@ -293,6 +299,9 @@ class RestoreCoordinator {
     if (preview.digest != approvedDigest) throw const RestoreRefused(_changed);
     if (!preview.canRestore) {
       throw const RestoreRefused('This archive cannot be restored as it is.');
+    }
+    if (!_preimagesMatch(approved, preview)) {
+      throw const RestoreRefused(_localChanged);
     }
     final missing = preview.conflicts.where((id) => !choices.containsKey(id));
     if (missing.isNotEmpty) {
@@ -380,10 +389,30 @@ class RestoreCoordinator {
               id,
               restoreRecord(plannedById[id]!),
             );
-            // Capture the write-once pre-restore baseline for every target
-            // BEFORE entering `committing`, so a late-note edit during commit
-            // can never become its own baseline on resume.
-            await store.backup(operationId, id, await store.current(id));
+            // Bind the write-once backup and conditional commit preimage to the
+            // immutable record covered by the conflict review — never accept a
+            // fresh live read during staging as a new authorized baseline.
+            final Map<String, Object?>? expectedBaseline;
+            if (reviewedRecords != null) {
+              if (!reviewedRecords.containsKey(id)) {
+                await _abortStaging(stagingMarker);
+                throw const RestoreRefused(_localChanged);
+              }
+              expectedBaseline = reviewedRecords[id];
+            } else {
+              final reviewedPortable = local.byId(id);
+              if (reviewedPortable == null) {
+                expectedBaseline = null;
+              } else {
+                final live = await store.current(id);
+                if (live == null || !_portableMatches(live, reviewedPortable)) {
+                  await _abortStaging(stagingMarker);
+                  throw const RestoreRefused(_localChanged);
+                }
+                expectedBaseline = live;
+              }
+            }
+            await store.backup(operationId, id, expectedBaseline);
           }
           if (cancel?.isCancelled ?? false) throw const RestoreCancelled();
         } on RestoreCancelled {
@@ -705,8 +734,50 @@ class RestoreCoordinator {
     return canonicalRecordJson(a) == canonicalRecordJson(b);
   }
 
+  static bool _preimagesMatch(ImportPreview approved, ImportPreview current) {
+    if (!_sameList(approved.added, current.added) ||
+        !_sameList(approved.conflicts, current.conflicts)) {
+      return false;
+    }
+    if (approved.localPreimages.length != current.localPreimages.length) {
+      return false;
+    }
+    for (final entry in approved.localPreimages.entries) {
+      if (!current.localPreimages.containsKey(entry.key) ||
+          current.localPreimages[entry.key] != entry.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _portableMatches(
+    Map<String, Object?> live,
+    PortableNote reviewed,
+  ) {
+    final sealed = live.containsKey('payload') || live.containsKey('encV');
+    final livePortable = <String, Object?>{
+      'id': live['id'],
+      'kind': live['kind'],
+      'title': live['title'],
+      'body': live['body'],
+      'items': live['items'],
+      'pinned': live['pinned'],
+      'important': live['important'],
+      'deleted': live['deleted'],
+      'createdAt': live['createdAt'],
+      'updatedAt': live['updatedAt'],
+      if (sealed) 'encV': live['encV'],
+      if (sealed) 'payload': live['payload'],
+    };
+    return canonicalRecordJson(livePortable) ==
+        canonicalRecordJson(reviewed.toPortable());
+  }
+
   static const _changed =
       'This archive changed after it was reviewed. Review it again.';
+  static const _localChanged =
+      'A note changed after this archive was reviewed. Review it again.';
 
   String _operationId() => List.generate(
         16,
