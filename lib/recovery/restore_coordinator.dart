@@ -158,10 +158,10 @@ abstract class RestoreStore {
   /// Returns `true` when cleared, `false` on mismatch.
   Future<bool> clearMarkerIfMatches(RestoreMarker expected);
 
-  /// Acquires an exclusive non-blocking lock scoped to [operationId] while
-  /// staging, transitioning out of `staging`, or aborting an abandoned
-  /// `staging` marker. Returns `StagingLockResult.busy()` without running
-  /// [action] when another live owner holds the lock.
+  /// Acquires an exclusive non-blocking lock scoped to [operationId] covering
+  /// staging, marker transitions, normal and resumed commits, and cleanup.
+  /// Returns `StagingLockResult.busy()` without running [action] when another
+  /// live owner holds the lock.
   Future<StagingLockResult<T>> withStagingLock<T>(
     String operationId,
     Future<T> Function() action,
@@ -369,10 +369,11 @@ class RestoreCoordinator {
       phase: RestorePhase.staging,
       ids: ids,
     );
-    // Hold an exclusive staging lock from claim through transition into
-    // `committing` so another tab calling `resume()` cannot discard an
-    // actively staged operation.
-    final locked = await store.withStagingLock<RestoreMarker?>(
+    // Hold exclusive operation authority continuously from `claimMarker`
+    // through staging, backup capture, committing, progress recording, and
+    // cleanup so a delayed writer can never race with another tab's resume or
+    // outlive its cleared marker.
+    final locked = await store.withStagingLock<RestoreResult>(
       operationId,
       () async {
         // Atomic admission: only one operation may claim the marker.
@@ -434,7 +435,13 @@ class RestoreCoordinator {
             'This restore was interrupted before commit. Review and try again.',
           );
         }
-        return committingMarker;
+        final outcome = await _commit(committingMarker);
+        return RestoreResult(
+          operationId,
+          outcome.applied,
+          kept,
+          preserved: outcome.preserved,
+        );
       },
     );
     if (!locked.acquired || locked.value == null) {
@@ -442,13 +449,7 @@ class RestoreCoordinator {
         'An earlier restore has not finished. Finish it before starting another.',
       );
     }
-    final outcome = await _commit(locked.value!);
-    return RestoreResult(
-      operationId,
-      outcome.applied,
-      kept,
-      preserved: outcome.preserved,
-    );
+    return locked.value!;
   }
 
   /// Finishes or undoes a restore a crash or reload interrupted. Returns the
@@ -457,39 +458,35 @@ class RestoreCoordinator {
     for (var attempt = 0; attempt < 8; attempt++) {
       final marker = await store.readMarker();
       if (marker == null) return null;
-      switch (marker.phase) {
-        case RestorePhase.staging:
-          final locked = await store.withStagingLock<bool>(
-            marker.operationId,
-            () async {
-              final current = await store.readMarker();
-              if (current == null ||
-                  current.operationId != marker.operationId ||
-                  current.phase != RestorePhase.staging) {
-                return false;
-              }
-              return _abortStaging(current);
-            },
-          );
-          if (!locked.acquired) {
-            throw const RestoreRefused(
-              'Another tab is currently staging this restore. Wait for it to finish or close that tab before resuming.',
-            );
+      // Acquire exclusive operation authority BEFORE acting on any phase and
+      // re-read the marker while holding the lock.
+      final locked = await store.withStagingLock<({bool done, String? op})>(
+        marker.operationId,
+        () async {
+          final current = await store.readMarker();
+          if (current == null || current.operationId != marker.operationId) {
+            return (done: true, op: null);
           }
-          if (locked.value!) return null;
-          // Another tab either cleared staging or moved the same op forward.
-          final fresh = await store.readMarker();
-          if (fresh == null || fresh.operationId != marker.operationId) {
-            return null;
+          switch (current.phase) {
+            case RestorePhase.staging:
+              final cleared = await _abortStaging(current);
+              if (cleared) return (done: true, op: null);
+              return (done: false, op: null);
+            case RestorePhase.committing:
+              await _commit(current);
+              return (done: true, op: current.operationId);
+            case RestorePhase.cleanup:
+              await _cleanupAfterCommit(current);
+              return (done: true, op: current.operationId);
           }
-          continue;
-        case RestorePhase.committing:
-          await _commit(marker);
-          return marker.operationId;
-        case RestorePhase.cleanup:
-          await _cleanupAfterCommit(marker);
-          return marker.operationId;
+        },
+      );
+      if (!locked.acquired) {
+        throw const RestoreRefused(
+          'Another tab is currently running this restore. Wait for it to finish or close that tab before resuming.',
+        );
       }
+      if (locked.value!.done) return locked.value!.op;
     }
     throw const RestoreRefused(
       'The active restore changed repeatedly. Retry resume.',

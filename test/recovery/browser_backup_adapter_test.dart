@@ -682,11 +682,22 @@ void main() {
         isTrue,
       );
 
-      final results = await Future.wait([
-        BrowserBackupAdapter(store: tabA, expectedOwner: owner).resume(),
-        BrowserBackupAdapter(store: tabB, expectedOwner: owner).resume(),
+      final outcomes = await Future.wait([
+        BrowserBackupAdapter(store: tabA, expectedOwner: owner).resume().then(
+              (v) => (op: v, refused: false),
+              onError: (Object e, StackTrace s) => e is RestoreRefused
+                  ? (op: null, refused: true)
+                  : Error.throwWithStackTrace(e, s),
+            ),
+        BrowserBackupAdapter(store: tabB, expectedOwner: owner).resume().then(
+              (v) => (op: v, refused: false),
+              onError: (Object e, StackTrace s) => e is RestoreRefused
+                  ? (op: null, refused: true)
+                  : Error.throwWithStackTrace(e, s),
+            ),
       ]);
-      expect(results.whereType<String>(), contains(op));
+      expect(outcomes.where((o) => o.op == op).length, 1);
+      expect(outcomes.where((o) => o.refused).length, 1);
       expect(await stageA.readMarker(), isNull);
       final after = await tabA.read();
       expect(after.notes[id1]?.body, 'restored 1');
@@ -1202,6 +1213,195 @@ void main() {
         'created before restore',
       );
       expect(await stage.readMarker(), isNull);
+    } finally {
+      stage.close();
+      first.close();
+      second.close();
+    }
+  });
+
+  test(
+      'delayed commit keeps exclusive authority and preserves later explicit restore',
+      () async {
+    final owner = 'c34-test-late-commit-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final first = await ProfileStore.open(ctx);
+    final second = await ProfileStore.open(ctx);
+    final stage = await BrowserRestoreStageStore.open(
+      profileStore: first,
+      expectedOwner: owner,
+    );
+    final id = _uuid(901);
+    final reachedWrite = Completer<void>();
+    final releaseWrite = Completer<void>();
+
+    Future<List<int>> makeArchive(String body) async {
+      final target = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target,
+        [
+          ArchiveSource(
+            PortableNote(id: id, createdAt: _ts, updatedAt: _ts, body: body),
+          ),
+        ],
+      );
+      return target.committed!;
+    }
+
+    try {
+      final previous = await makeArchive('previous archive');
+      final replacement = await makeArchive('replacement archive');
+      final adapterA = BrowserBackupAdapter(
+        store: first,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stage,
+          beforePut: (noteId) async {
+            if (noteId == id && !reachedWrite.isCompleted) {
+              reachedWrite.complete();
+              await releaseWrite.future.timeout(const Duration(seconds: 10));
+            }
+          },
+        ),
+      );
+      final adapterB = BrowserBackupAdapter(
+        store: second,
+        expectedOwner: owner,
+      );
+
+      final seed = await adapterB.inspect(ArchiveByteSource.bytes(previous));
+      expect(seed.added.single, id);
+      await adapterB.restore(
+        () => ArchiveByteSource.bytes(previous),
+        approved: seed,
+      );
+      final original = await stage.current(id);
+      expect(original?['body'], 'previous archive');
+
+      final review =
+          await adapterA.inspect(ArchiveByteSource.bytes(replacement));
+      expect(review.conflicts.single, id);
+      final activeRestore = adapterA.restore(
+        () => ArchiveByteSource.bytes(replacement),
+        approved: review,
+        choices: {id: ConflictChoice.useArchive},
+      );
+      await reachedWrite.future.timeout(const Duration(seconds: 10));
+
+      // Competing resume must refuse without disturbing the live operation.
+      final activeMarker = await stage.readMarker();
+      expect(activeMarker?.phase, RestorePhase.committing);
+      await expectLater(
+        adapterB.resume().timeout(const Duration(seconds: 10)),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(
+        (await stage.readMarker())?.operationId,
+        activeMarker!.operationId,
+      );
+      expect(await stage.staged(activeMarker.operationId, id), isNotNull);
+      expect((await stage.current(id))?['body'], 'previous archive');
+
+      // Let the first restore finish, then explicitly restore previous archive.
+      releaseWrite.complete();
+      final finished = await activeRestore.timeout(const Duration(seconds: 10));
+      expect(finished.operationId, activeMarker.operationId);
+      expect(await stage.readMarker(), isNull);
+      expect((await stage.current(id))?['body'], 'replacement archive');
+
+      final undo = await adapterB.inspect(ArchiveByteSource.bytes(previous));
+      expect(undo.conflicts.single, id);
+      final undoResult = await adapterB.restore(
+        () => ArchiveByteSource.bytes(previous),
+        approved: undo,
+        choices: {id: ConflictChoice.useArchive},
+      );
+      expect(await stage.readMarker(), isNull);
+      final backups = await stage.readBackups(undoResult.operationId);
+      expect(backups?[id]?['body'], 'replacement archive');
+
+      // Reopen profile and confirm the latest explicitly approved result stays.
+      final reopened = await ProfileStore.open(ctx);
+      try {
+        final reopenedStage = await BrowserRestoreStageStore.open(
+          profileStore: reopened,
+          expectedOwner: owner,
+        );
+        try {
+          expect(
+            RestoreCoordinator.restoreRecordsEqual(
+              original,
+              await reopenedStage.current(id),
+            ),
+            isTrue,
+          );
+          expect(await reopenedStage.readMarker(), isNull);
+        } finally {
+          reopenedStage.close();
+        }
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      if (!releaseWrite.isCompleted) releaseWrite.complete();
+      stage.close();
+      first.close();
+      second.close();
+    }
+  });
+
+  test('interrupted committing restore recovers once original lock releases',
+      () async {
+    final owner = 'c34-test-intcommit-${Random.secure().nextInt(1 << 30)}';
+    owners.add(owner);
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    final first = await ProfileStore.open(ctx);
+    final second = await ProfileStore.open(ctx);
+    final stage = await BrowserRestoreStageStore.open(
+      profileStore: first,
+      expectedOwner: owner,
+    );
+    final id = _uuid(902);
+    try {
+      final target = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: id,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'recovered commit',
+            ),
+          ),
+        ],
+      );
+      final bytes = target.committed!;
+      final crashed = BrowserBackupAdapter(
+        store: first,
+        expectedOwner: owner,
+        stageStore: _ObservedStage(
+          stage,
+          beforePut: (_) async => throw StateError('tab crashed mid-commit'),
+        ),
+      );
+      await expectLater(
+        crashed.restore(
+          () => ArchiveByteSource.bytes(bytes),
+          approved: await crashed.inspect(ArchiveByteSource.bytes(bytes)),
+        ),
+        throwsStateError,
+      );
+      final pending = await stage.readMarker();
+      expect(pending?.phase, RestorePhase.committing);
+      final recovery =
+          BrowserBackupAdapter(store: second, expectedOwner: owner);
+      expect(await recovery.resume(), pending!.operationId);
+      expect(await stage.readMarker(), isNull);
+      expect((await second.read()).notes[id]?.body, 'recovered commit');
+      expect((await second.read()).notes[id]?.dirty, isTrue);
     } finally {
       stage.close();
       first.close();

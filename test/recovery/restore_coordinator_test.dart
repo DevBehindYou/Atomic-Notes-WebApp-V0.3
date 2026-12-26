@@ -954,6 +954,67 @@ void main() {
       expect(store.writes, isEmpty);
       expect(store.marker, isNull);
     });
+
+    test('active commit lock blocks competing resume and keeps marker intact',
+        () async {
+      final store = _Store(_device());
+      const op = 'active-commit-op';
+      final marker = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.committing,
+        ids: [_e],
+      );
+      expect(await store.claimMarker(marker), isTrue);
+      await store.stage(
+        op,
+        _e,
+        RestoreCoordinator.restoreRecord(ArchivedNote(_note(_e, 'E'), null)),
+      );
+      await store.backup(op, _e, null);
+      store.activeLocks.add(op);
+      await expectLater(
+        RestoreCoordinator(store).resume(),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(RestoreMarker.fromJson(store.marker!).operationId, op);
+      expect(store.staging[op]?[_e], isNotNull);
+      expect(store.target[_e], isNull);
+
+      // Once the owning lock releases (crash/close), resume finishes cleanly.
+      store.activeLocks.remove(op);
+      expect(await RestoreCoordinator(store).resume(), op);
+      expect(store.target[_e]!['title'], 'E');
+      expect(store.marker, isNull);
+    });
+
+    test('active cleanup lock blocks competing resume until released',
+        () async {
+      final store = _Store(_device());
+      const op = 'active-cleanup-op';
+      final marker = RestoreMarker(
+        operationId: op,
+        phase: RestorePhase.cleanup,
+        ids: [_e],
+      );
+      expect(await store.claimMarker(marker), isTrue);
+      await store.stage(
+        op,
+        _e,
+        RestoreCoordinator.restoreRecord(ArchivedNote(_note(_e, 'E'), null)),
+      );
+      store.activeLocks.add(op);
+      await expectLater(
+        RestoreCoordinator(store).resume(),
+        throwsA(isA<RestoreRefused>()),
+      );
+      expect(RestoreMarker.fromJson(store.marker!).operationId, op);
+      expect(store.staging[op]?[_e], isNotNull);
+
+      store.activeLocks.remove(op);
+      expect(await RestoreCoordinator(store).resume(), op);
+      expect(store.staging, isEmpty);
+      expect(store.marker, isNull);
+    });
   });
 }
 
