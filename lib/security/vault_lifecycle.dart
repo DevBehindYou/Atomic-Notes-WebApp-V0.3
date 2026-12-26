@@ -199,22 +199,13 @@ final class BrowserVaultController {
     if (descriptor.owner != context.owner) {
       return _recordFailure(VaultFailure.wrongOwner);
     }
-    if (_context != null) {
-      if (_context!.owner != context.owner) {
-        if (_status != VaultSessionStatus.locked) {
-          return _recordFailure(VaultFailure.wrongOwner);
-        }
-        _bumpGeneration();
-        _context = context;
-      } else if (_context!.epoch != context.epoch) {
-        if (_status != VaultSessionStatus.locked) {
-          return _recordFailure(VaultFailure.epochMismatch);
-        }
-        _bumpGeneration();
-        _context = context;
-      }
-    } else {
+    final bound = _context;
+    if (bound == null) {
       _context = context;
+    } else if (bound.owner != context.owner) {
+      return _recordFailure(VaultFailure.wrongOwner);
+    } else if (bound.epoch != context.epoch) {
+      return _recordFailure(VaultFailure.epochMismatch);
     }
 
     final verifier = descriptor.verifier;

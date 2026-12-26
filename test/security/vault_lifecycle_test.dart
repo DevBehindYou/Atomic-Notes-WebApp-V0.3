@@ -680,6 +680,99 @@ void main() {
         controller.dispose();
       });
     }
+
+    for (final event in const <String>[
+      'owner',
+      'epoch',
+      'retry',
+      'missing verifier',
+      'after lock owner',
+      'after lock epoch',
+      'current',
+    ]) {
+      test(
+          'after revalidation rejects stale context without rebinding ($event)',
+          () async {
+        final workers = <_FakeVaultWorkerClient>[];
+        final controller = BrowserVaultController(
+          workerFactory: () {
+            final w = _FakeVaultWorkerClient();
+            workers.add(w);
+            return w;
+          },
+        );
+        addTearDown(controller.dispose);
+
+        controller.bindContext(aliceCtx);
+        final isOwnerCase = event == 'owner' || event == 'after lock owner';
+        final active = isOwnerCase ? bobCtx : aliceEpoch2;
+        if (isOwnerCase) {
+          controller.onOwnerChanged(active);
+        } else {
+          controller.onEpochChanged(active);
+        }
+        controller.revalidate(active);
+        expect(controller.context, active);
+        expect(controller.requiresRevalidation, isFalse);
+
+        if (event == 'retry') {
+          final failed = controller.unlock(
+            context: active,
+            descriptor: _descriptor(owner: active.owner),
+            phrase: _phraseOne,
+          );
+          workers.single.failUnlock(
+            workers.single.unlocks.single,
+            VaultFailure.wrongPhrase,
+          );
+          expect((await failed).failure, VaultFailure.wrongPhrase);
+          expect(controller.context, active);
+        } else if (event == 'after lock owner' || event == 'after lock epoch') {
+          final opened = controller.unlock(
+            context: active,
+            descriptor: _descriptor(owner: active.owner),
+            phrase: _phraseOne,
+          );
+          workers.single.completeUnlock(workers.single.unlocks.single);
+          expect((await opened).unlocked, isTrue);
+          controller.lock();
+          expect(controller.isUnlocked, isFalse);
+          expect(controller.context, active);
+        }
+
+        final beforeWorkers = workers.length;
+        final beforeGen = controller.generation;
+        final reqContext = event == 'current' ? active : aliceCtx;
+        final future = controller.unlock(
+          context: reqContext,
+          descriptor: event == 'missing verifier'
+              ? const VaultDescriptor(owner: _ownerAlice, verifier: null)
+              : _descriptor(owner: reqContext.owner),
+          phrase: _phraseOne,
+        );
+        if (workers.length > beforeWorkers) {
+          workers.last.completeUnlock(workers.last.unlocks.single);
+        }
+        final result = await future;
+        if (event == 'current') {
+          expect(result.unlocked, isTrue);
+          expect(result.sessionRef, isNotNull);
+          expect(workers.length - beforeWorkers, 1);
+          expect(controller.context, active);
+        } else {
+          final expectedFailure = isOwnerCase
+              ? VaultFailure.wrongOwner
+              : VaultFailure.epochMismatch;
+          expect(result.unlocked, isFalse);
+          expect(result.failure, expectedFailure);
+          expect(result.sessionRef, isNull);
+          expect(workers.length - beforeWorkers, 0);
+          expect(controller.context, active);
+          expect(controller.generation, beforeGen);
+          expect(controller.isUnlocked, isFalse);
+        }
+      });
+    }
   });
 
   group('validation and wrong phrase handling', () {

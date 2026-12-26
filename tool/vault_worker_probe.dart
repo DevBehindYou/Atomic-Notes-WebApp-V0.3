@@ -780,6 +780,60 @@ Future<void> _runMain() async {
     c1.dispose();
   }
 
+  // 1b. After revalidation: stale owner/epoch stay rejected while current succeeds.
+  await _diag('s1b_after_revalidation_start');
+  for (final scenarioName in const <String>[
+    'after_revalidation_stale_owner',
+    'after_revalidation_stale_epoch',
+    'after_revalidation_current_control',
+  ]) {
+    var starts = 0;
+    final cAfter = BrowserVaultController(
+      workerFactory: () {
+        starts++;
+        return createBrowserVaultWorker(scriptUrl: '/vault_worker.js');
+      },
+    );
+    try {
+      cAfter.bindContext(owner1);
+      final isOwner = scenarioName == 'after_revalidation_stale_owner';
+      final active = isOwner ? owner2 : owner1Epoch2;
+      if (isOwner) {
+        cAfter.onOwnerChanged(owner2);
+      } else {
+        cAfter.onEpochChanged(owner1Epoch2);
+      }
+      cAfter.revalidate(active);
+      final beforeGen = cAfter.generation;
+      final isControl = scenarioName == 'after_revalidation_current_control';
+      final res = await cAfter.unlock(
+        context: isControl ? owner1Epoch2 : owner1,
+        descriptor: descriptor,
+        phrase: phrase,
+      );
+      if (isControl) {
+        scenarios[scenarioName] = starts == 1 &&
+            cAfter.context == active &&
+            cAfter.generation > beforeGen &&
+            cAfter.isUnlocked &&
+            res.unlocked &&
+            res.sessionRef != null;
+      } else {
+        final expectedFailure =
+            isOwner ? VaultFailure.wrongOwner : VaultFailure.epochMismatch;
+        scenarios[scenarioName] = starts == 0 &&
+            cAfter.context == active &&
+            cAfter.generation == beforeGen &&
+            !cAfter.isUnlocked &&
+            !res.unlocked &&
+            res.failure == expectedFailure &&
+            res.sessionRef == null;
+      }
+    } finally {
+      cAfter.dispose();
+    }
+  }
+
   // 2. Dedupe + same-length reversed busy + wrong-phrase busy (1 active worker).
   await _diag('s2_dedupe_start');
   var c2Spawns = 0;

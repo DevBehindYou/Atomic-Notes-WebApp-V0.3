@@ -48,6 +48,22 @@ class BrowserVaultWorkerProofParserTest(unittest.TestCase):
             )
         )
 
+    def test_after_revalidation_scenarios_are_required(self):
+        for name in (
+            "after_revalidation_stale_owner",
+            "after_revalidation_stale_epoch",
+            "after_revalidation_current_control",
+        ):
+            self.assertIn(name, REQUIRED_SCENARIOS)
+            report = _valid_report()
+            del report["scenarios"][name]
+            with self.assertRaises(ValueError):
+                verify_report(report)
+            report = _valid_report()
+            report["scenarios"][name] = False
+            with self.assertRaises(ValueError):
+                verify_report(report)
+
     def test_wrong_or_missing_source_head_rejected(self):
         report = _valid_report()
         with self.assertRaises(ValueError):

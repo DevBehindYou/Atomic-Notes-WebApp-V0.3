@@ -83,6 +83,12 @@ Argon2id allocation. Reduced-cost vectors in `vault_vectors.dart` are
 - Request deduplication copies phrase bytes into `BytesBuilder(copy: true)`
   before hashing and zeroing temporary buffers, preventing same-length distinct
   phrases from aliasing to an identical SHA-256 fingerprint.
+- Even when locked and already revalidated, `unlock()` never rebinds an
+  established `_context`: a mismatched owner returns `VaultFailure.wrongOwner`
+  and a mismatched epoch returns `VaultFailure.epochMismatch` with zero worker
+  spawns and no context, generation, or session-reference change. Switching
+  owner or epoch requires an explicit lifecycle transition (`onOwnerChanged`,
+  `onEpochChanged`, `bindContext`) followed by `revalidate(context)`.
 - `logout(sendLogout:)` clears context, marks `requiresRevalidation = true`, and
   calls `_lockInternal(...)` synchronously **before** awaiting `sendLogout`,
   keeping the vault locked even if logout rejects or hangs.
