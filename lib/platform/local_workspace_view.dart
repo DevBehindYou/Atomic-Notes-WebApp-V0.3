@@ -47,6 +47,8 @@ class _EditorSession {
   final String draftId;
   final NoteKind kind;
   final LocalNoteRecord? original;
+  final GlobalKey<_LocalNoteEditorState> editorKey =
+      GlobalKey<_LocalNoteEditorState>();
 
   bool get isNew => original == null;
 }
@@ -77,8 +79,6 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
 
   _EditorSession? _activeEditor;
   final ValueNotifier<bool> _editorDirty = ValueNotifier<bool>(false);
-  final GlobalKey<_LocalNoteEditorState> _editorKey =
-      GlobalKey<_LocalNoteEditorState>();
 
   @override
   void initState() {
@@ -915,10 +915,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
 
   Widget _buildEditorPane(_EditorSession session) {
     return _LocalNoteEditor(
-      key: ValueKey<String>(
-        '${session.draftId}:${session.original?.contentSig ?? "new"}:${session.original?.updatedAt ?? "0"}',
-      ),
-      editorKey: _editorKey,
+      key: session.editorKey,
       session: session,
       busy: _busy,
       dirtyNotifier: _editorDirty,
@@ -944,7 +941,6 @@ class _EditableTodoItem {
 
 class _LocalNoteEditor extends StatefulWidget {
   const _LocalNoteEditor({
-    required this.editorKey,
     required this.session,
     required this.busy,
     required this.dirtyNotifier,
@@ -956,7 +952,6 @@ class _LocalNoteEditor extends StatefulWidget {
     super.key,
   });
 
-  final GlobalKey<_LocalNoteEditorState> editorKey;
   final _EditorSession session;
   final bool busy;
   final ValueNotifier<bool> dirtyNotifier;

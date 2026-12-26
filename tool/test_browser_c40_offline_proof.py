@@ -13,6 +13,8 @@ def _valid_report():
         "chromeVersion": "Google Chrome 158.0.0.0",
         "apiRequestCount": 0,
         "assetsServedLocally": True,
+        "entryReadyViewports": ["desktop", "narrow"],
+        "sameTabHardReloadVerified": True,
         "coldUncachedUrlSupported": False,
         "cloudEnabled": False,
         "appBackupEnabled": False,

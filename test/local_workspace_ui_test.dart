@@ -461,4 +461,325 @@ void main() {
     expect(find.text('No local notes yet.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('preserves an unsaved title and body across both layout changes',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 800));
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+    final title = find.widgetWithText(TextField, 'Title');
+    final body = find.widgetWithText(TextField, 'Body');
+    await tester.enterText(title, 'Unsaved title');
+    await tester.enterText(body, 'Unsaved body');
+
+    for (final size in [const Size(390, 844), const Size(1280, 800)]) {
+      await _setSurface(tester, size);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(title).controller!.text, 'Unsaved title',
+          reason: 'Unsaved title at ${size.width}px');
+      expect(tester.widget<TextField>(body).controller!.text, 'Unsaved body',
+          reason: 'Unsaved body at ${size.width}px');
+    }
+  });
+
+  testWidgets(
+      'narrow-to-wide-to-narrow preserves dirty draft, Back/Cancel guard, and saves cleanly',
+      (tester) async {
+    await _setSurface(tester, const Size(390, 844));
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+    final title = find.widgetWithText(TextField, 'Title');
+    final body = find.widgetWithText(TextField, 'Body');
+    await tester.enterText(title, 'Mobile draft');
+    await tester.enterText(body, 'Survives resize');
+
+    // Expand narrow -> wide: draft intact and Cancel still prompts discard.
+    await _setSurface(tester, const Size(1280, 800));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(title).controller!.text, 'Mobile draft');
+    expect(tester.widget<TextField>(body).controller!.text, 'Survives resize');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Keep editing'));
+    await tester.pumpAndSettle();
+
+    // Shrink wide -> narrow: draft intact and Back still prompts discard.
+    await _setSurface(tester, const Size(390, 844));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(title).controller!.text, 'Mobile draft');
+    expect(tester.widget<TextField>(body).controller!.text, 'Survives resize');
+    await tester.tap(find.byTooltip('Back to notes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Keep editing'));
+    await tester.pumpAndSettle();
+
+    // Resize back to wide and save cleanly.
+    await _setSurface(tester, const Size(1280, 800));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(store.records, hasLength(1));
+    final saved = store.records.values.single;
+    expect(saved.title, 'Mobile draft');
+    expect(saved.body, 'Survives resize');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'preserves dirty checklist order, checked state, and flags across layout changes',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 800));
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Checklist'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Title'),
+      'Travel checklist',
+    );
+    await tester.tap(find.text('Add item'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add item'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Item 1'),
+      'Passport',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Item 2'),
+      'Tickets',
+    );
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Move item 2 up'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch).at(0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch).at(1));
+    await tester.pumpAndSettle();
+
+    for (final size in const [Size(390, 844), Size(1280, 800)]) {
+      await _setSurface(tester, size);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Title'))
+            .controller!
+            .text,
+        'Travel checklist',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Item 1'))
+            .controller!
+            .text,
+        'Tickets',
+        reason: 'Item 1 order at ${size.width}px',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Item 2'))
+            .controller!
+            .text,
+        'Passport',
+        reason: 'Item 2 order at ${size.width}px',
+      );
+      expect(
+        tester.widget<Checkbox>(find.byType(Checkbox).at(0)).value,
+        isFalse,
+        reason: 'Item 1 checked state at ${size.width}px',
+      );
+      expect(
+        tester.widget<Checkbox>(find.byType(Checkbox).at(1)).value,
+        isTrue,
+        reason: 'Item 2 checked state at ${size.width}px',
+      );
+      expect(tester.widget<Switch>(find.byType(Switch).at(0)).value, isTrue);
+      expect(tester.widget<Switch>(find.byType(Switch).at(1)).value, isTrue);
+    }
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    final saved = store.records.values.single;
+    expect(saved.items.map((i) => i.text).toList(), ['Tickets', 'Passport']);
+    expect(saved.items.map((i) => i.done).toList(), [false, true]);
+    expect(saved.pinned, isTrue);
+    expect(saved.important, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'preserves storage error and conflict recovery across resize and resets on reload/copy',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 800));
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+
+    // 1. Storage error persists across wide -> narrow -> wide, retry reuses ID.
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Title'),
+      'Retry note',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Body'),
+      'Draft survives fault',
+    );
+    store.nextWriteError = LocalStoreFailure.storageError;
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    for (final size in const [Size(390, 844), Size(1280, 800)]) {
+      await _setSurface(tester, size);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('could not complete'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Body'))
+            .controller!
+            .text,
+        'Draft survives fault',
+      );
+    }
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(store.createIds, hasLength(2));
+    expect(store.createIds[0], store.createIds[1]);
+    final original = store.records.values.single;
+
+    // 2. Conflict error + recovery buttons survive resize; Save as copy keeps newer record.
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Body'),
+      'Unsaved local branch',
+    );
+    store.records[original.id] = LocalNoteRecord(
+      id: original.id,
+      kind: original.kind,
+      title: original.title,
+      body: 'Newer durable edit',
+      items: const <LocalTodoItem>[],
+      pinned: false,
+      important: false,
+      deleted: false,
+      createdAt: original.createdAt,
+      updatedAt: nextLocalTimestampUtc(priorIso: original.updatedAt),
+      locked: false,
+      unsupported: false,
+      contentSig: 'conflict_sig_1',
+    );
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    for (final size in const [Size(390, 844), Size(1280, 800)]) {
+      await _setSurface(tester, size);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('changed in another tab'), findsOneWidget);
+      expect(
+        find.widgetWithText(OutlinedButton, 'Reload newer version'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ElevatedButton, 'Save as copy'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Body'))
+            .controller!
+            .text,
+        'Unsaved local branch',
+      );
+    }
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save as copy'));
+    await tester.pumpAndSettle();
+    expect(store.records, hasLength(2));
+    expect(store.records[original.id]!.body, 'Newer durable edit');
+    expect(
+      store.records.values.any((n) => n.body == 'Unsaved local branch'),
+      isTrue,
+    );
+
+    // 3. Reopen newer record, trigger conflict, resize to narrow, reload newer resets editor.
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Newer durable edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Body'),
+      'Stale draft to discard on reload',
+    );
+    final refreshed = store.records[original.id]!;
+    store.records[original.id] = LocalNoteRecord(
+      id: refreshed.id,
+      kind: refreshed.kind,
+      title: refreshed.title,
+      body: 'Newest durable edit',
+      items: const <LocalTodoItem>[],
+      pinned: false,
+      important: false,
+      deleted: false,
+      createdAt: refreshed.createdAt,
+      updatedAt: nextLocalTimestampUtc(priorIso: refreshed.updatedAt),
+      locked: false,
+      unsupported: false,
+      contentSig: 'conflict_sig_2',
+    );
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    await _setSurface(tester, const Size(390, 844));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(OutlinedButton, 'Reload newer version'),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Body'))
+          .controller!
+          .text,
+      'Newest durable edit',
+    );
+    expect(find.textContaining('changed in another tab'), findsNothing);
+    // Reload cleared dirty state so Back exits without discard prompt.
+    await tester.tap(find.byTooltip('Back to notes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
