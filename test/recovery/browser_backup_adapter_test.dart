@@ -935,6 +935,22 @@ void main() {
       expect((await tabA.read()).notes[id1]?.body, 'staged 1');
 
       // Abandoned staging (lock released after simulated crash) recovers cleanly.
+      final id2 = _uuid(602);
+      final target2 = MemoryExportTarget();
+      await ExportWriter(clock: () => DateTime.utc(2026, 11, 2)).write(
+        target2,
+        [
+          ArchiveSource(
+            PortableNote(
+              id: id2,
+              createdAt: _ts,
+              updatedAt: _ts,
+              body: 'abandoned 2',
+            ),
+          ),
+        ],
+      );
+      final abandonedBytes = target2.committed!;
       final abandoned = BrowserBackupAdapter(
         store: tabA,
         expectedOwner: owner,
@@ -945,17 +961,21 @@ void main() {
       );
       await expectLater(
         abandoned.restore(
-          () => ArchiveByteSource.bytes(bytes),
-          approved: await abandoned.inspect(ArchiveByteSource.bytes(bytes)),
+          () => ArchiveByteSource.bytes(abandonedBytes),
+          approved:
+              await abandoned.inspect(ArchiveByteSource.bytes(abandonedBytes)),
         ),
         throwsStateError,
       );
-      expect((await stageA.readMarker())?.phase, RestorePhase.staging);
+      final abandonedMarker = await stageA.readMarker();
+      expect(abandonedMarker?.phase, RestorePhase.staging);
       expect(
         await BrowserBackupAdapter(store: tabB, expectedOwner: owner).resume(),
         isNull,
       );
       expect(await stageA.readMarker(), isNull);
+      expect(await stageA.staged(abandonedMarker!.operationId, id2), isNull);
+      expect(await stageA.readBackups(abandonedMarker.operationId), isNull);
     } finally {
       if (!releaseA.isCompleted) releaseA.complete();
       stageA.close();
