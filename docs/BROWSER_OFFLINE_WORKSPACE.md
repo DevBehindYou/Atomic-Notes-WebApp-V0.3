@@ -62,3 +62,23 @@ leaves local notes untouched inside the browser's IndexedDB database.
   enforced by the server); a future shared-store PR could add a separate
   `atomic.local.v1.*` DB prefix if arbitrary non-UUID owner strings are ever
   introduced.
+
+## Keyboard Navigation & Shortcuts (C41)
+
+Discoverable inside the workspace via the header `Shortcuts` button (icon tooltip
+`Keyboard shortcuts` below `480 px`). Bindings are scoped strictly to avoid
+browser, OS, text-editing, and IME conflicts:
+
+| Scope | Windows / Linux | macOS (simulated in VM tests) | Action |
+| --- | --- | --- | --- |
+| Workspace | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | Move focus across header, create actions, list, and editor |
+| Buttons / note row | `Enter` or `Space` | `Enter` or `Space` | Activate focused control or open focused note |
+| Note list (scoped) | `ArrowUp` / `ArrowDown` | `ArrowUp` / `ArrowDown` | Traverse editable note rows (skips locked and read-only rows) |
+| Note list (scoped) | `Home` / `End` | `Home` / `End` | Jump to first or last editable note row (scrolls lazily) |
+| Editor (scoped) | `Ctrl+Enter` | `Cmd+Enter` | Save note (ignores repeats, in-flight saves, and active IME composition) |
+| Editor / dialog | `Escape` | `Escape` | Dismiss open dialog first, or close editor through dirty-draft guard |
+| Delete dialog | `Tab` / `Enter` / `Escape` | `Tab` / `Enter` / `Escape` | Starts on `Cancel`; two-step confirmation required to delete |
+
+No single-letter, `Alt+letter`, or `Delete`/`Backspace` note-removal bindings
+are registered. Browser shortcuts (`Ctrl/Cmd+F`, `T`, `W`, `L`, `R`, zoom) and
+text-editing shortcuts (selection, clipboard, undo/redo, carets) stay intact.
