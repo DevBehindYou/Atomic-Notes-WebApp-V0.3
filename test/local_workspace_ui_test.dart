@@ -405,6 +405,8 @@ void main() {
       // Tapping locked or unsupported cards must not open an editor.
       await tester.tap(find.text('Locked note'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Unsupported note format'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Unsupported note format'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(OutlinedButton, 'Delete'), findsNothing);
@@ -737,6 +739,11 @@ void main() {
     // 3. Reopen newer record, trigger conflict, resize to narrow, reload newer resets editor.
     await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Newer durable edit'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.text('Newer durable edit'));
     await tester.pumpAndSettle();
     await tester.enterText(

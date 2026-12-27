@@ -33,7 +33,7 @@ jobs:
           flutter test --no-pub test/upload_cooldown_test.dart test/sync_feedback_test.dart test/sync_envelope_test.dart test/important_projection_test.dart test/preview_test.dart
           flutter test --no-pub test/recovery/archive_manifest_test.dart test/recovery/export_writer_test.dart test/recovery/import_validator_test.dart test/recovery/restore_coordinator_test.dart
           flutter test --no-pub test/security/vault_crypto_test.dart test/security/vault_lifecycle_test.dart
-          flutter test --no-pub test/local_workspace_entry_test.dart test/local_workspace_ui_test.dart test/local_workspace_keyboard_test.dart
+          flutter test --no-pub test/local_workspace_entry_test.dart test/local_workspace_ui_test.dart test/local_workspace_keyboard_test.dart test/local_workspace_search_test.dart
       - name: Fail-closed proof parser controls
         run: |
           python3 tool/verify_import.py
@@ -55,6 +55,7 @@ jobs:
           python3 tool/run_browser_vault_worker_proof.py
           python3 tool/run_browser_c40_offline_proof.py
           python3 tool/run_browser_c41_keyboard_proof.py
+          python3 tool/run_browser_c42_search_proof.py
           flutter test --no-pub --platform chrome test/browser_profile_store_test.dart test/browser_outbox_test.dart test/browser_cloud_sync_test.dart test/browser_multitab_test.dart test/recovery/browser_backup_adapter_test.dart
           python3 tool/run_profile_reload.py
           flutter test --no-pub --platform chrome test/sync_envelope_test.dart test/important_projection_test.dart test/web/browser_startup_test.dart test/web/workspace_flow_test.dart test/web/browser_rewards_test.dart test/web/local_notes_store_test.dart test/web/offline_workspace_startup_test.dart
