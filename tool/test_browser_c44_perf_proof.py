@@ -1,12 +1,30 @@
-"""Fail-closed parser controls for C44 rendering and memory proof reports."""
+"""Fail-closed parser and build-receipt controls for C44 proof reports."""
 import copy
+from pathlib import Path
+import tempfile
 import unittest
 
 import run_browser_c44_perf_proof as proof
 
 
-def _valid_sample() -> dict[str, object]:
+def _valid_receipt(
+    source_head: str = "a" * 40,
+    source_tree: str = "c" * 40,
+) -> dict[str, object]:
     return {
+        "version": 1,
+        "sourceCommit": source_head,
+        "sourceTree": source_tree,
+        "bundleSha256": "1" * 64,
+        "probeSha256": "2" * 64,
+        "harnessSha256": "3" * 64,
+        "imageFixtureSha256": "4" * 64,
+        "dartDefine": proof.BUILD_DART_DEFINE,
+    }
+
+
+def _valid_sample(*, include_gc: bool = False) -> dict[str, object]:
+    sample: dict[str, object] = {
         "steady": {
             "jsHeapUsedBytes": 12000000,
             "jsHeapTotalBytes": 20000000,
@@ -17,23 +35,37 @@ def _valid_sample() -> dict[str, object]:
             "layoutCount": 12,
             "recalcStyleCount": 15,
         },
-        "forcedGcDiagnostic": {
+        "gpuDecodedImageMemory": proof.UNAVAILABLE_CDP,
+        "wasmHeapBytes": proof.UNAVAILABLE_JS_RENDERER,
+    }
+    if include_gc:
+        sample["forcedGcDiagnostic"] = {
             "jsHeapUsedBytes": 10000000,
             "jsHeapTotalBytes": 18000000,
             "nodes": 400,
             "jsEventListeners": 120,
-        },
-        "gpuDecodedImageMemory": "unavailable_in_cdp_metrics",
-        "wasmHeapBytes": "unavailable_js_renderer",
-    }
+        }
+    return sample
 
 
-def _valid_report(source_head: str = "a" * 40) -> dict[str, object]:
+def _valid_report(
+    source_head: str = "a" * 40,
+    source_tree: str = "c" * 40,
+    *,
+    mode: str = "normal",
+) -> dict[str, object]:
+    force_gc = mode == "forced-gc"
     return {
         "version": 1,
         "scope": "Real Chromium C44 rendering and memory proof",
+        "mode": mode,
+        "forcedGcPerformed": force_gc,
+        "stabilityCheckBasis": "forced_gc_diagnostic" if force_gc else "steady_no_forced_gc",
+        "memoryMeasurementNotes": "Synthetic local browser test; GPU/Wasm unmeasured.",
         "trial": "t1",
         "sourceHead": source_head,
+        "sourceTree": source_tree,
+        "buildReceipt": _valid_receipt(source_head, source_tree),
         "outcome": "passed",
         "chromeVersion": "Google Chrome 159.0.0.0",
         "corpus": {
@@ -44,9 +76,45 @@ def _valid_report(source_head: str = "a" * 40) -> dict[str, object]:
             "distinctImages": 18,
             "distinctImageBytes": 180000,
         },
-        "timings": {"coldLaunchMs": 1200.0},
-        "samples": {stage: _valid_sample() for stage in proof.REQUIRED_SAMPLE_STAGES},
+        "timings": {
+            "coldLaunchMs": 1200.0,
+            "searchWallMs": 220.0,
+            "twentyCyclesWallMs": 18000.0,
+            "longformInteractMs": 1500.0,
+            "coldLongTasks": {"count": 1, "totalMs": 60.0, "maxMs": 60.0},
+            "searchLongTasks": {"count": 0, "totalMs": 0.0, "maxMs": 0.0},
+            "twentyCyclesLongTasks": {"count": 2, "totalMs": 110.0, "maxMs": 60.0},
+            "longformLongTasks": {"count": 1, "totalMs": 55.0, "maxMs": 55.0},
+            "searchAndScrollFrames": {"count": 10, "medianMs": 16.6, "maxMs": 33.3},
+            "longformFrames": {"count": 8, "medianMs": 16.6, "maxMs": 50.0},
+        },
+        "viewerStats": {
+            "cycles": 20,
+            "opened": 20,
+            "zoomed": 20,
+            "reset": 20,
+            "closed": 20,
+            "retries": 0,
+            "inputMode": "mouse",
+        },
+        "longformPersistence": {
+            "editedBodyPersisted": True,
+            "caretMarkerPersisted": True,
+            "checklistToggledPersisted": True,
+            "otherNotesUnchanged": True,
+            "resizePreservedDraft": True,
+            "resizePreservedChecklist": True,
+            "resizePreservedCaret": True,
+            "longformBlockCount": 3,
+            "longformImageCount": 1,
+        },
+        "samples": {
+            stage: _valid_sample(include_gc=force_gc)
+            for stage in proof.REQUIRED_SAMPLE_STAGES
+        },
         "apiRequestCount": 0,
+        "coldNavigationMeasured": True,
+        "coldLaunchBasis": "first_navigation_from_about_blank",
         "coldUncachedUrlSupported": False,
         "cloudEnabled": False,
         "scenarios": {name: True for name in proof.REQUIRED_SCENARIOS},
@@ -54,34 +122,190 @@ def _valid_report(source_head: str = "a" * 40) -> dict[str, object]:
 
 
 class TestBrowserC44PerfProof(unittest.TestCase):
-    def test_accepts_valid_report(self):
-        self.assertTrue(proof.verify_report(_valid_report(), expected_source_head="a" * 40))
+    def test_accepts_valid_normal_and_forced_gc_reports(self):
+        self.assertTrue(
+            proof.verify_report(
+                _valid_report(mode="normal"),
+                expected_source_head="a" * 40,
+                expected_source_tree="c" * 40,
+                expected_mode="normal",
+            )
+        )
+        self.assertTrue(
+            proof.verify_report(
+                _valid_report(mode="forced-gc"),
+                expected_source_head="a" * 40,
+                expected_source_tree="c" * 40,
+                expected_mode="forced-gc",
+            )
+        )
 
-    def test_rejects_missing_cycle_stage(self):
+    def test_rejects_observer_missing_data_and_negative_metrics(self):
+        for mode in ("normal", "forced-gc"):
+            missing = copy.deepcopy(_valid_report(mode=mode))
+            missing.pop("timings")
+            missing.pop("corpus")
+            for sample in missing["samples"].values():  # type: ignore[attr-defined]
+                sample.pop("forcedGcDiagnostic", None)
+            with self.assertRaises(ValueError):
+                proof.verify_report(missing, expected_source_head="a" * 40)
+
+            negative = copy.deepcopy(_valid_report(mode=mode))
+            for sample in negative["samples"].values():  # type: ignore[attr-defined]
+                sample["steady"]["jsHeapUsedBytes"] = -1
+                sample["steady"]["nodes"] = -1
+                sample["steady"]["jsEventListeners"] = -1
+            with self.assertRaises(ValueError):
+                proof.verify_report(negative, expected_source_head="a" * 40)
+
+    def test_rejects_missing_forced_gc_diagnostic_in_forced_gc_mode(self):
+        rep = copy.deepcopy(_valid_report(mode="forced-gc"))
+        del rep["samples"]["cycle_10"]["forcedGcDiagnostic"]  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep)
+
+    def test_rejects_forced_gc_diagnostic_in_normal_mode(self):
+        rep = copy.deepcopy(_valid_report(mode="normal"))
+        rep["samples"]["cycle_1"]["forcedGcDiagnostic"] = {  # type: ignore[index]
+            "jsHeapUsedBytes": 1,
+            "jsHeapTotalBytes": 2,
+            "nodes": 3,
+            "jsEventListeners": 4,
+        }
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep)
+
+    def test_rejects_non_finite_negative_and_bool_metrics(self):
+        for bad in (float("nan"), float("inf"), float("-inf"), -0.5, True):
+            rep = copy.deepcopy(_valid_report())
+            rep["timings"]["coldLaunchMs"] = bad  # type: ignore[index]
+            with self.assertRaises(ValueError):
+                proof.verify_report(rep)
+
+            rep2 = copy.deepcopy(_valid_report())
+            rep2["samples"]["cycle_1"]["steady"]["nodes"] = bad  # type: ignore[index]
+            with self.assertRaises(ValueError):
+                proof.verify_report(rep2)
+
+    def test_rejects_missing_cycle_stage_or_incomplete_metrics(self):
         for stage in proof.REQUIRED_SAMPLE_STAGES:
             rep = copy.deepcopy(_valid_report())
             del rep["samples"][stage]  # type: ignore[attr-defined]
             with self.assertRaises(ValueError):
                 proof.verify_report(rep)
 
-    def test_rejects_incomplete_metrics(self):
-        rep = copy.deepcopy(_valid_report())
-        del rep["samples"]["cycle_20"]["steady"]["jsEventListeners"]  # type: ignore[index]
+        rep_inc = copy.deepcopy(_valid_report())
+        del rep_inc["samples"]["cycle_20"]["steady"]["jsEventListeners"]  # type: ignore[index]
         with self.assertRaises(ValueError):
-            proof.verify_report(rep)
+            proof.verify_report(rep_inc)
 
-    def test_rejects_source_head_mismatch(self):
+    def test_extract_metrics_fails_closed_on_missing_core_and_marks_optional(self):
+        with self.assertRaises(RuntimeError):
+            proof._extract_metrics({"Nodes": 10, "JSEventListeners": 5, "JSHeapTotalSize": 100})
+        with self.assertRaises(RuntimeError):
+            proof._extract_metrics({
+                "JSHeapUsedSize": -1,
+                "JSHeapTotalSize": 100,
+                "Nodes": 10,
+                "JSEventListeners": 5,
+            })
+        parsed = proof._extract_metrics({
+            "JSHeapUsedSize": 50,
+            "JSHeapTotalSize": 100,
+            "Nodes": 10,
+            "JSEventListeners": 5,
+        })
+        self.assertEqual(parsed["layoutCount"], proof.UNAVAILABLE_CDP)
+        self.assertEqual(parsed["recalcStyleCount"], proof.UNAVAILABLE_CDP)
+
+    def test_rejects_mismatched_source_receipt_and_cold_flag(self):
         with self.assertRaises(ValueError):
             proof.verify_report(_valid_report("a" * 40), expected_source_head="b" * 40)
 
-    def test_rejects_missing_or_false_scenario(self):
-        for name in proof.REQUIRED_SCENARIOS:
-            rep = copy.deepcopy(_valid_report())
-            rep["scenarios"][name] = False  # type: ignore[index]
-            with self.assertRaises(ValueError):
-                proof.verify_report(rep)
+        rep = copy.deepcopy(_valid_report("a" * 40, "c" * 40))
+        rep["buildReceipt"]["sourceCommit"] = "b" * 40  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep)
 
-    def test_rejects_nonzero_api_calls_or_cloud_enabled(self):
+        rep2 = copy.deepcopy(_valid_report())
+        rep2["coldNavigationMeasured"] = False
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep2)
+
+    def test_verify_build_receipt_rejects_tampered_files_and_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web = root / "web"
+            web.mkdir()
+            bundle = web / "main.dart.js"
+            probe = root / "probe.js"
+            harness = root / "harness.py"
+            bundle.write_text("bundle-v1", encoding="utf-8")
+            probe.write_text("probe-v1", encoding="utf-8")
+            harness.write_text("harness-v1", encoding="utf-8")
+            images_json = '["img0"]'
+            receipt = proof.make_build_receipt(
+                source_commit="a" * 40,
+                source_tree="c" * 40,
+                bundle_path=bundle,
+                probe_path=probe,
+                harness_path=harness,
+                images_json=images_json,
+            )
+            self.assertEqual(
+                proof.verify_build_receipt(
+                    receipt,
+                    web_dir=web,
+                    probe_js=probe,
+                    harness_path=harness,
+                    images_json=images_json,
+                    expected_source_head="a" * 40,
+                    expected_source_tree="c" * 40,
+                )["sourceCommit"],
+                "a" * 40,
+            )
+            bundle.write_text("bundle-v2", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                proof.verify_build_receipt(
+                    receipt,
+                    web_dir=web,
+                    probe_js=probe,
+                    harness_path=harness,
+                    images_json=images_json,
+                )
+            bundle.write_text("bundle-v1", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                proof.verify_build_receipt(
+                    receipt,
+                    web_dir=web,
+                    probe_js=probe,
+                    harness_path=harness,
+                    images_json='["img1"]',
+                )
+
+    def test_rejects_viewer_short_count_persistence_failure_scenarios_and_forbidden_keys(self):
+        rep = copy.deepcopy(_valid_report())
+        rep["viewerStats"]["opened"] = 19  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep)
+
+        rep_p = copy.deepcopy(_valid_report())
+        rep_p["longformPersistence"]["checklistToggledPersisted"] = False  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep_p)
+
+        for name in proof.REQUIRED_SCENARIOS:
+            rep_s = copy.deepcopy(_valid_report())
+            rep_s["scenarios"][name] = False  # type: ignore[index]
+            with self.assertRaises(ValueError):
+                proof.verify_report(rep_s)
+
+        for key in ("title", "body", "items", "owner", "image", "base64", "heapSnapshot"):
+            rep_f = _valid_report()
+            rep_f[key] = "redacted"
+            with self.assertRaises(ValueError):
+                proof.verify_report(rep_f)
+
         r1 = _valid_report()
         r1["apiRequestCount"] = 1
         with self.assertRaises(ValueError):
@@ -91,13 +315,6 @@ class TestBrowserC44PerfProof(unittest.TestCase):
         r2["cloudEnabled"] = True
         with self.assertRaises(ValueError):
             proof.verify_report(r2)
-
-    def test_rejects_forbidden_keys(self):
-        for key in ("title", "body", "items", "owner", "image", "base64", "heapSnapshot"):
-            rep = _valid_report()
-            rep[key] = "redacted"
-            with self.assertRaises(ValueError):
-                proof.verify_report(rep)
 
 
 if __name__ == "__main__":

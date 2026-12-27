@@ -411,4 +411,85 @@ void main() {
     // ignore: avoid_print
     print('C44_SELECTION_IMAGE_REBUILDS=$imgRebuilds/10');
   });
+
+  testWidgets(
+      'splitting a multiline block keeps split-action visibility, focus, and caret synchronized when newlines are added and removed',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = _PerfFakeStore(_buildCorpus());
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+
+    final body = find.widgetWithText(TextField, 'Body');
+    await tester.tap(body);
+    await tester.pumpAndSettle();
+    final bodyField = tester.widget<TextField>(body);
+    final bodyCtrl = bodyField.controller!;
+    final bodyFocus = bodyField.focusNode!;
+    bodyCtrl.value = const TextEditingValue(
+      text: 'one\ntwo',
+      selection: TextSelection.collapsed(offset: 3),
+    );
+    await tester.pumpAndSettle();
+
+    final splitButtons = find.byTooltip('Split block at cursor');
+    expect(splitButtons, findsOneWidget);
+    await tester.ensureVisible(splitButtons);
+    await tester.tap(splitButtons);
+    await tester.pumpAndSettle();
+
+    final text2 = find.widgetWithText(TextField, 'Text 2');
+    final text2Field = tester.widget<TextField>(text2);
+    final text2Ctrl = text2Field.controller!;
+    final text2Focus = text2Field.focusNode!;
+    expect(bodyCtrl.text, 'one');
+    expect(text2Ctrl.text, '\ntwo');
+    expect(text2Focus.hasFocus, isTrue);
+    expect(splitButtons, findsOneWidget);
+
+    // Reintroduce a newline in the split head: both blocks must offer split,
+    // and Body keeps focus and caret position.
+    bodyFocus.requestFocus();
+    await tester.pumpAndSettle();
+    bodyCtrl.value = const TextEditingValue(
+      text: 'one\nagain',
+      selection: TextSelection.collapsed(offset: 4),
+    );
+    await tester.pumpAndSettle();
+    expect(bodyFocus.hasFocus, isTrue);
+    expect(bodyCtrl.selection, const TextSelection.collapsed(offset: 4));
+    expect(splitButtons, findsNWidgets(2));
+
+    // Remove the newline from Body: only the tail block remains eligible while
+    // Body keeps focus and caret.
+    bodyCtrl.value = const TextEditingValue(
+      text: 'one again',
+      selection: TextSelection.collapsed(offset: 3),
+    );
+    await tester.pumpAndSettle();
+    expect(bodyFocus.hasFocus, isTrue);
+    expect(bodyCtrl.selection, const TextSelection.collapsed(offset: 3));
+    expect(splitButtons, findsOneWidget);
+
+    // Move to the tail block and remove its newline: zero split controls remain
+    // while Text 2 retains focus and caret.
+    text2Focus.requestFocus();
+    await tester.pumpAndSettle();
+    text2Ctrl.value = const TextEditingValue(
+      text: 'two',
+      selection: TextSelection.collapsed(offset: 2),
+    );
+    await tester.pumpAndSettle();
+    expect(text2Focus.hasFocus, isTrue);
+    expect(text2Ctrl.selection, const TextSelection.collapsed(offset: 2));
+    expect(splitButtons, findsNothing);
+    expect(store.writeCalls, 0);
+  });
 }

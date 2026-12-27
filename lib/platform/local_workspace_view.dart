@@ -2336,6 +2336,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     final tail = _doc.lines[newIdx];
     block.lastText = head.text;
     block.lastStyles = head.styles;
+    block.hadNewline = head.text.contains('\n');
     controller.replaceContent(
       text: head.text,
       styles: head.styles,

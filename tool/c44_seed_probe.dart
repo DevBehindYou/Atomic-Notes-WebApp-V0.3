@@ -62,8 +62,12 @@ String _near3000WordBody() {
   return buf.toString();
 }
 
-String _digestNotes(Iterable<ProfileNote> notes) {
-  final sorted = notes.toList()..sort((a, b) => a.id.compareTo(b.id));
+String _digestNotes(
+  Iterable<ProfileNote> notes, {
+  String? excludeId,
+}) {
+  final sorted = notes.where((n) => n.id != excludeId).toList()
+    ..sort((a, b) => a.id.compareTo(b.id));
   final canonical = <Map<String, Object?>>[
     for (final n in sorted)
       <String, Object?>{
@@ -402,6 +406,8 @@ Future<void> _seed() async {
       'distinctImages': images.length,
       'distinctImageBytes': totalImageBytes,
       'digest': _digestNotes(after.notes.values),
+      'otherNotesDigest':
+          _digestNotes(after.notes.values, excludeId: _idFor(120)),
     });
   } finally {
     store.close();
@@ -419,12 +425,53 @@ Future<void> _inspect(String role) async {
     final visible = snap.notes.values.where((n) => !n.deleted).toList();
     final deleted = snap.notes.values.where((n) => n.deleted).length;
     final locked = visible.where((n) => n.locked).length;
+    final longform = snap.notes[_idFor(120)];
+    var longformBlockCount = 0;
+    var longformImageCount = 0;
+    var longformChecklistDone = false;
+    var longformHasEditedText = false;
+    var longformHasCaretMarker = false;
+    if (longform != null) {
+      try {
+        final decoded = jsonDecode(longform.body) as Map<String, dynamic>;
+        final blocks =
+            (decoded['blocks'] as List<dynamic>? ?? const <dynamic>[])
+                .cast<Map<String, dynamic>>();
+        longformBlockCount = blocks.length;
+        for (final blk in blocks) {
+          final img = blk['image'];
+          if (img is String && img.isNotEmpty) {
+            longformImageCount++;
+          }
+          if (blk['checklist'] == true && blk['done'] == true) {
+            longformChecklistDone = true;
+          }
+        }
+        if (blocks.isNotEmpty) {
+          final text = blocks.first['text'];
+          if (text is String) {
+            longformHasEditedText =
+                text.contains('c44edit') || text.contains('c44eXdit');
+            longformHasCaretMarker = text.contains('c44eXdit');
+          }
+        }
+      } catch (_) {
+        // Leave false/0 if body cannot be parsed as rich-document v2.
+      }
+    }
     await _report(role, <String, Object?>{
       'ok': true,
       'visibleCount': visible.length,
       'deletedCount': deleted,
       'lockedCount': locked,
       'digest': _digestNotes(snap.notes.values),
+      'otherNotesDigest':
+          _digestNotes(snap.notes.values, excludeId: _idFor(120)),
+      'longformBlockCount': longformBlockCount,
+      'longformImageCount': longformImageCount,
+      'longformChecklistDone': longformChecklistDone,
+      'longformHasEditedText': longformHasEditedText,
+      'longformHasCaretMarker': longformHasCaretMarker,
     });
   } finally {
     store.close();
@@ -436,7 +483,11 @@ Future<void> main() async {
   final search = _search.toDart;
   final role = path == '/seed'
       ? 'seed'
-      : (search.contains('role=inspect-after') ? 'inspect-after' : 'inspect');
+      : (search.contains('role=inspect-final')
+          ? 'inspect-final'
+          : (search.contains('role=inspect-after')
+              ? 'inspect-after'
+              : 'inspect'));
   try {
     if (path == '/seed') {
       await _seed();

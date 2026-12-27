@@ -495,7 +495,7 @@ final class LocalWorkspaceSearchIndex {
   final Map<String, LocalNoteProjection> _projections;
   final Map<String, _IndexedNoteEntry> _entriesById;
 
-  /// Number of newly decoded notes in the last rebuild (for deterministic tests).
+  /// Total editable notes indexed in this snapshot (reused plus newly decoded).
   int get indexedEditableCount => _eligibleEntries.length;
 
   /// Returns the cached display projection for an editable record (never
