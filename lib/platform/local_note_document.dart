@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../database/note.dart' show NoteKind;
+import 'local_note_grapheme_stub.dart'
+    if (dart.library.ui) 'local_note_grapheme_flutter.dart';
 import 'local_notes_store.dart';
 
 /// Reserved markers stored in `items[0].text` (`done == false`) on `NoteKind.text`
@@ -88,54 +90,15 @@ final class LocalStyleRun {
   int get hashCode => Object.hash(start, end, flags);
 }
 
-/// Pure-Dart extended grapheme cluster counter fallback (mirrors
-/// `ArchiveNoteContentValidator._approxGraphemeCount`). Flutter UI callers pass
-/// `(s) => s.characters.length` for full `package:characters` parity.
-int defaultCountLocalGraphemes(String value) {
-  final runes = value.runes.toList(growable: false);
-  if (runes.isEmpty) return 0;
-  var count = 0;
-  var i = 0;
-  while (i < runes.length) {
-    count++;
-    var r = runes[i++];
-    if (_isRegionalIndicator(r) &&
-        i < runes.length &&
-        _isRegionalIndicator(runes[i])) {
-      i++;
-    }
-    while (i < runes.length) {
-      final next = runes[i];
-      if (next == 0x200d) {
-        i++;
-        if (i < runes.length) {
-          r = runes[i++];
-          continue;
-        }
-        break;
-      }
-      if (_isCombiningOrModifier(next)) {
-        i++;
-        continue;
-      }
-      break;
-    }
-  }
-  return count;
-}
-
-bool _isRegionalIndicator(int r) => r >= 0x1f1e6 && r <= 0x1f1ff;
-
-bool _isCombiningOrModifier(int r) =>
-    r == 0xfe0e ||
-    r == 0xfe0f ||
-    r == 0x20e3 ||
-    (r >= 0x1f3fb && r <= 0x1f3ff) ||
-    (r >= 0x0300 && r <= 0x036f) ||
-    (r >= 0x1ab0 && r <= 0x1aff) ||
-    (r >= 0x1dc0 && r <= 0x1dff) ||
-    (r >= 0x20d0 && r <= 0x20ff) ||
-    (r >= 0xfe20 && r <= 0xfe2f);
+/// Default extended grapheme cluster counter.
+///
+/// Uses Flutter's bundled `package:characters` (`String.characters.length`) on
+/// every Flutter VM and Web target so validation, storage admission,
+/// unsupported-record detection, reopen, and search agree with Atomic Notes App
+/// `35b32609`. Standalone pure-Dart tools fall back to
+/// `local_note_grapheme_stub.dart`.
+int defaultCountLocalGraphemes(String value) =>
+    platformCountLocalGraphemes(value);
 
 /// Strips a single leading `#` and trims surrounding whitespace.
 String normalizeTagInput(String raw) {
@@ -667,22 +630,37 @@ final class LocalNoteDocument {
   }
 
   /// Returns true when [draft] is a validated conversion from a legacy
-  /// `NoteKind.todo` row into a `NoteKind.text` encoded row (`task-lines:v1` or
-  /// `rich-document:v2`). All other kind changes fail closed.
+  /// `NoteKind.todo` row into a `NoteKind.text` row: either an encoded
+  /// (`task-lines:v1` / `rich-document:v2`) payload, or an explicit ordinary
+  /// plain-text conversion produced by [LocalNoteDocument.toDraft] when no
+  /// checklist items, styles, tags, or images remain (`draft.convertedFromTodo`).
+  /// All arbitrary or unencoded kind changes fail closed.
   static bool isValidTodoToTextConversion({
     required LocalNoteRecord expected,
     required LocalNoteDraft draft,
+    int Function(String)? graphemeCounter,
   }) {
     if (expected.locked || expected.unsupported) return false;
     if (expected.kind != NoteKind.todo || draft.kind != NoteKind.text) {
       return false;
+    }
+    if (draft.items.isEmpty) {
+      if (!draft.convertedFromTodo) return false;
+      final decoded = LocalNoteDocument.fromDraft(
+        draft,
+        graphemeCounter: graphemeCounter,
+      );
+      return !decoded.isReadOnly && !decoded.isMalformed;
     }
     if (draft.items.length != 1 || draft.items.single.done) return false;
     final marker = draft.items.single.text;
     if (marker != kLocalTaskLinesMarker && marker != kLocalRichFormatMarker) {
       return false;
     }
-    final decoded = LocalNoteDocument.fromDraft(draft);
+    final decoded = LocalNoteDocument.fromDraft(
+      draft,
+      graphemeCounter: graphemeCounter,
+    );
     return !decoded.isReadOnly && !decoded.isMalformed;
   }
 
@@ -1109,6 +1087,7 @@ final class LocalNoteDocument {
           : const <LocalTodoItem>[],
       pinned: pinned,
       important: important,
+      convertedFromTodo: _sourceKind == NoteKind.todo && !hasSavedChecklist,
     );
   }
 

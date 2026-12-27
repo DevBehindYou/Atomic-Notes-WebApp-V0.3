@@ -7,6 +7,13 @@ import 'local_note_media_stub.dart'
 /// Shared image-input limits matching C07 and App `35b32609` `editor_media.dart`.
 const int kLocalMaxSourceImageBytes = 8 * 1024 * 1024;
 const int kLocalTargetImageDimension = 1024;
+const Set<String> kLocalSupportedImageMimeTypes = <String>{
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+};
 const String kLocalSupportedImageFormatsMessage =
     'Choose a JPEG, PNG, WebP or GIF image.';
 const String kLocalInvalidImageMessage =
@@ -197,11 +204,13 @@ abstract interface class LocalEditorImageAdapter {
     required int maxBytes,
   });
 
-  /// Registers a DOM paste listener for image clipboard payloads while the
-  /// editor is mounted. Returns a dispose callback.
+  /// Registers a DOM paste listener for supported image clipboard payloads
+  /// while the editor is mounted. When [canHandlePaste] returns false, the
+  /// event is ignored without calling `preventDefault()`.
   void Function() listenForImagePaste(
-    void Function(Future<Uint8List> Function() readBytes) onImage,
-  );
+    void Function(Future<Uint8List> Function() readBytes) onImage, {
+    bool Function()? canHandlePaste,
+  });
 }
 
 LocalEditorImageAdapter createLocalEditorImageAdapter() =>

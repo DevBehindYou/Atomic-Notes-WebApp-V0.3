@@ -511,4 +511,187 @@ void main() {
       store.close();
     }
   });
+
+  test(
+      'R2 final checklist item converts to ordinary plain text with conflict/delete guards',
+      () async {
+    final owner = 'c43-r2-plain-${newId()}';
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    dbs.add(ProfileStore.databaseName(owner));
+    final tabA = await LocalProfileNotesStore.open(context: ctx);
+    final tabB = await LocalProfileNotesStore.open(context: ctx);
+    final id = newId();
+    try {
+      final initial = (await tabA.createNote(
+        LocalNoteDraft(
+          id: id,
+          kind: NoteKind.todo,
+          title: 'Synthetic',
+          body: '',
+          items: const <LocalTodoItem>[
+            LocalTodoItem(text: 'Last task', done: true),
+          ],
+          pinned: true,
+          important: true,
+        ),
+      ))
+          .byId(id)!;
+      final staleSnap = (await tabB.readSnapshot()).byId(id)!;
+
+      final doc = LocalNoteDocument.fromRecord(initial);
+      doc.toggleLineChecklist(0);
+      final draft = doc.toDraft(
+        id: id,
+        title: initial.title,
+        pinned: initial.pinned,
+        important: initial.important,
+      );
+      expect(draft.kind, NoteKind.text);
+      expect(draft.items, isEmpty);
+      expect(draft.convertedFromTodo, isTrue);
+
+      await tabA.updateNote(expected: initial, draft: draft);
+      final reloaded = (await tabA.readSnapshot()).byId(id)!;
+      expect(reloaded.kind, NoteKind.text);
+      expect(reloaded.items, isEmpty);
+      expect(reloaded.pinned, isTrue);
+      expect(reloaded.important, isTrue);
+      expect(reloaded.unsupported, isFalse);
+      final out = LocalNoteDocument.fromRecord(reloaded);
+      expect(out.lines.single.text, 'Last task');
+      expect(out.lines.single.isChecklist, isFalse);
+
+      // Stale conversion from Tab B fails with conflict.
+      await expectLater(
+        tabB.updateNote(expected: staleSnap, draft: draft),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.conflict,
+          ),
+        ),
+      );
+
+      // Second edit succeeds.
+      out.replaceText(0, 'Last task updated');
+      final secondDraft = out.toDraft(
+        id: id,
+        title: reloaded.title,
+        pinned: reloaded.pinned,
+        important: reloaded.important,
+      );
+      final second = (await tabA.updateNote(
+        expected: reloaded,
+        draft: secondDraft,
+      ))
+          .byId(id)!;
+      expect(second.body, 'Last task updated');
+
+      // Delete wins over stale update.
+      await tabA.deleteNote(expected: second);
+      await expectLater(
+        tabB.updateNote(expected: second, draft: secondDraft),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.deletedOrMissing,
+          ),
+        ),
+      );
+    } finally {
+      tabA.close();
+      tabB.close();
+    }
+  });
+
+  test(
+      'R3 Devanagari 14/15 grapheme tags succeed for create and conversion while 16 stays protected',
+      () async {
+    final owner = 'c43-r3-unicode-${newId()}';
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    dbs.add(ProfileStore.databaseName(owner));
+    final store = await LocalProfileNotesStore.open(context: ctx);
+    try {
+      for (final count in <int>[14, 15]) {
+        final tag = 'किं' * count;
+        final todoId = newId();
+        final initial = (await store.createNote(
+          LocalNoteDraft(
+            id: todoId,
+            kind: NoteKind.todo,
+            title: 'Conv $count',
+            body: '',
+            items: const <LocalTodoItem>[
+              LocalTodoItem(text: 'Last task', done: true),
+            ],
+            pinned: true,
+          ),
+        ))
+            .byId(todoId)!;
+        final doc = LocalNoteDocument.fromRecord(initial);
+        doc.toggleLineChecklist(0);
+        doc.addTag(tag);
+        final convDraft = doc.toDraft(
+          id: todoId,
+          title: initial.title,
+          pinned: true,
+          important: false,
+        );
+        await store.updateNote(expected: initial, draft: convDraft);
+        final convOut = (await store.readSnapshot()).byId(todoId)!;
+        expect(convOut.unsupported, isFalse);
+        expect(convOut.pinned, isTrue);
+        expect(LocalNoteDocument.fromRecord(convOut).tags, <String>[tag]);
+
+        // Direct creation with same Unicode tag also succeeds.
+        final directId = newId();
+        final directDoc = LocalNoteDocument.empty()
+          ..replaceText(0, 'Direct')
+          ..addTag(tag);
+        final direct = (await store.createNote(
+          directDoc.toDraft(
+            id: directId,
+            title: 'Direct $count',
+            pinned: false,
+            important: false,
+          ),
+        ))
+            .byId(directId)!;
+        expect(direct.unsupported, isFalse);
+        expect(LocalNoteDocument.fromRecord(direct).tags, <String>[tag]);
+      }
+
+      // Stored 16-grapheme rich tag remains unsupported/read-only.
+      final raw = await ProfileStore.open(ctx);
+      final badId = newId();
+      const ts = '2026-12-27T00:00:00.000Z';
+      try {
+        await raw.commit(await raw.read(), <ProfileNote>[
+          ProfileNote(
+            id: badId,
+            createdAt: ts,
+            updatedAt: ts,
+            kind: NoteKind.text,
+            title: 'Bad tag',
+            body: jsonEncode(<String, Object>{
+              'v': 2,
+              'tags': <String>['किं' * 16],
+              'blocks': <Object>[],
+            }),
+            items: const <({String text, bool done})>[
+              (text: kLocalRichFormatMarker, done: false),
+            ],
+          ),
+        ]);
+      } finally {
+        raw.close();
+      }
+      final bad = (await store.readSnapshot()).byId(badId)!;
+      expect(bad.unsupported, isTrue);
+    } finally {
+      store.close();
+    }
+  });
 }

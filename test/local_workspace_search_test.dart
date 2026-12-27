@@ -771,5 +771,83 @@ void main() {
         <String>['mixed-1'],
       );
     });
+
+    test(
+        'R5 explicit emoji and combining Unicode tags match displayed label with active filters without weakening inline boundaries',
+        () {
+      final rocketBody = jsonEncode(<String, Object>{
+        'v': 2,
+        'tags': <String>['🚀', 'किं', 'e\u0301'],
+        'blocks': <Map<String, Object>>[
+          <String, Object>{
+            'text': 'Launch notes',
+            'checklist': false,
+            'done': false,
+            'styles': <Object>[],
+          },
+          <String, Object>{
+            'text': 'Verify deck',
+            'checklist': true,
+            'done': false,
+            'styles': <Object>[],
+          },
+        ],
+      });
+      final rocketNote = _note(
+        id: 'explicit-emoji',
+        title: 'Release',
+        body: rocketBody,
+        items: const <LocalTodoItem>[
+          LocalTodoItem(text: kLocalRichFormatMarker),
+        ],
+        pinned: true,
+        important: true,
+      );
+      final proseEmojiOnly = _note(
+        id: 'prose-emoji',
+        title: 'No tag',
+        body: 'Just a 🚀 and https://example.test/#🚀 in prose #!',
+      );
+      final idx = LocalWorkspaceSearchIndex.fromSnapshot(
+        LocalNotesSnapshot(<LocalNoteRecord>[rocketNote, proseEmojiOnly]),
+        snapshotRevision: 1,
+      );
+
+      for (final q in <String>['#🚀', '#किं', '#e\u0301']) {
+        expect(
+          idx
+              .evaluate(
+                LocalSearchQuery(
+                  text: q,
+                  filter: LocalNoteFilter.todos,
+                  pinnedOnly: true,
+                  importantOnly: true,
+                ),
+              )
+              .items
+              .map((r) => r.id),
+          <String>['explicit-emoji'],
+          reason: 'Expected explicit-emoji for $q',
+        );
+        expect(
+          idx
+              .evaluate(
+                LocalSearchQuery(text: q, filter: LocalNoteFilter.notes),
+              )
+              .items
+              .map((r) => r.id),
+          <String>['explicit-emoji'],
+        );
+      }
+
+      // Inline boundaries and bare/invalid hashtags remain excluded.
+      for (final bad in <String>['#', '##', '#!', '#🔥']) {
+        expect(
+          idx.evaluate(LocalSearchQuery(text: bad)).items,
+          isEmpty,
+          reason: 'Expected zero matches for $bad',
+        );
+      }
+    });
   });
 }

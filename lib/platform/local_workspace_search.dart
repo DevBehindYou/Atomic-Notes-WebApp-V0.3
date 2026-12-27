@@ -22,6 +22,7 @@ final RegExp _kValidTagQuery = RegExp(
 );
 
 final RegExp _kWhitespaceRegex = RegExp(r'\s+', unicode: true);
+final RegExp _kControlCharsRegex = RegExp(r'[\r\n\u0000-\u001f]');
 
 /// Normalizes text strictly in memory for case-insensitive matching while
 /// preserving Unicode letters/diacritics and punctuation. Stored note fields
@@ -272,15 +273,20 @@ final class _ParsedQuery {
   const _ParsedQuery({
     required this.terms,
     required this.tagPrefixes,
+    required this.explicitOnlyTagPrefixes,
     required this.hasInvalidTagToken,
   });
 
   final List<String> terms;
   final List<String> tagPrefixes;
+  final List<String> explicitOnlyTagPrefixes;
   final bool hasInvalidTagToken;
 
   bool get isEmpty =>
-      terms.isEmpty && tagPrefixes.isEmpty && !hasInvalidTagToken;
+      terms.isEmpty &&
+      tagPrefixes.isEmpty &&
+      explicitOnlyTagPrefixes.isEmpty &&
+      !hasInvalidTagToken;
 }
 
 _ParsedQuery _parseQuery(String raw) {
@@ -289,20 +295,27 @@ _ParsedQuery _parseQuery(String raw) {
     return const _ParsedQuery(
       terms: <String>[],
       tagPrefixes: <String>[],
+      explicitOnlyTagPrefixes: <String>[],
       hasInvalidTagToken: false,
     );
   }
   final terms = <String>[];
   final tagPrefixes = <String>[];
+  final explicitOnlyTagPrefixes = <String>[];
   var invalidTag = false;
   for (final token in normalized.split(' ')) {
     if (token.isEmpty) continue;
     if (token.startsWith('#')) {
       final tag = token.substring(1);
-      if (_kValidTagQuery.hasMatch(tag)) {
+      if (tag.isEmpty || _kControlCharsRegex.hasMatch(tag)) {
+        invalidTag = true;
+      } else if (_kValidTagQuery.hasMatch(tag)) {
         tagPrefixes.add(tag);
       } else {
-        invalidTag = true;
+        // Emoji, combining marks (e.g. Indic/decomposed Unicode), and other
+        // legal explicit tags match explicit labels only, preserving C42 inline
+        // word boundaries and URL-fragment exclusions.
+        explicitOnlyTagPrefixes.add(tag);
       }
     } else {
       terms.add(token);
@@ -311,6 +324,7 @@ _ParsedQuery _parseQuery(String raw) {
   return _ParsedQuery(
     terms: terms,
     tagPrefixes: tagPrefixes,
+    explicitOnlyTagPrefixes: explicitOnlyTagPrefixes,
     hasInvalidTagToken: invalidTag,
   );
 }
@@ -320,13 +334,15 @@ final class _IndexedNoteEntry {
     required this.record,
     required this.projection,
     required this.normalizedText,
-    required this.tags,
+    required this.inlineTags,
+    required this.explicitTags,
   });
 
   final LocalNoteRecord record;
   final LocalNoteProjection projection;
   final String normalizedText;
-  final Set<String> tags;
+  final Set<String> inlineTags;
+  final Set<String> explicitTags;
 }
 
 /// Result produced by [LocalWorkspaceSearchIndex.evaluate].
@@ -410,9 +426,8 @@ final class LocalWorkspaceSearchIndex {
         ...projection.searchableLines,
       ];
       final derivedTags = extractInlineHashtags(fields);
-      final combinedTags = <String>{
-        ...derivedTags,
-        for (final tag in projection.tags) tag.toLowerCase(),
+      final explicitTags = <String>{
+        for (final tag in projection.tags) normalizeLocalSearchText(tag),
       };
       final textFields = <String>[
         ...fields,
@@ -423,7 +438,8 @@ final class LocalWorkspaceSearchIndex {
           record: record,
           projection: projection,
           normalizedText: normalizeLocalSearchText(textFields.join(' ')),
-          tags: Set<String>.unmodifiable(combinedTags),
+          inlineTags: derivedTags,
+          explicitTags: Set<String>.unmodifiable(explicitTags),
         ),
       );
     }
@@ -490,9 +506,18 @@ final class LocalWorkspaceSearchIndex {
       if (!parsed.isEmpty) {
         var tagOk = true;
         for (final prefix in parsed.tagPrefixes) {
-          if (!entry.tags.any((tag) => tag.startsWith(prefix))) {
+          if (!entry.inlineTags.any((tag) => tag.startsWith(prefix)) &&
+              !entry.explicitTags.any((tag) => tag.startsWith(prefix))) {
             tagOk = false;
             break;
+          }
+        }
+        if (tagOk) {
+          for (final prefix in parsed.explicitOnlyTagPrefixes) {
+            if (!entry.explicitTags.any((tag) => tag.startsWith(prefix))) {
+              tagOk = false;
+              break;
+            }
           }
         }
         if (!tagOk) continue;

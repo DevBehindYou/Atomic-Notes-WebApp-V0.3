@@ -671,6 +671,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                 items: draft.items,
                 pinned: draft.pinned,
                 important: draft.important,
+                convertedFromTodo: draft.convertedFromTodo,
               )
             : draft;
         updated = await store.createNote(targetDraft);
@@ -1804,6 +1805,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   String? _mediaStatus;
   bool _isConflict = false;
 
+  final FocusNode _editorScopeFocus = FocusNode(debugLabel: 'c43-editor-scope');
   final FocusNode _titleFocus = FocusNode(debugLabel: 'c41-editor-title');
   final FocusNode _tagInputFocus = FocusNode(debugLabel: 'c43-editor-tag');
   final FocusNode _deleteButtonFocus =
@@ -1828,7 +1830,10 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     );
     _title.addListener(_onTitleChanged);
     _tagInput.addListener(_onTagInputChanged);
-    _disposePasteListener = _imageAdapter.listenForImagePaste(_onImagePasted);
+    _disposePasteListener = _imageAdapter.listenForImagePaste(
+      _onImagePasted,
+      canHandlePaste: _canHandleImagePaste,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || widget.busy) return;
       switch (widget.session.initialFocus) {
@@ -1884,6 +1889,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     }
     _blocks.clear();
     _imageBytesCache.clear();
+    _editorScopeFocus.dispose();
     _titleFocus.dispose();
     _tagInputFocus.dispose();
     _deleteButtonFocus.dispose();
@@ -2043,6 +2049,30 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
 
   Future<void> _submit({bool saveAsCopy = false}) async {
     if (_saving || _mediaBusy || widget.busy) return;
+    final pendingTag = _tagInput.text;
+    if (pendingTag.trim().isNotEmpty) {
+      try {
+        _doc.addTag(pendingTag);
+        _lastTagInput = '';
+        _tagInput.clear();
+        _tagError = null;
+      } on FormatException catch (error) {
+        setState(() {
+          _tagError = error.message;
+          _error =
+              'Fix or clear the pending tag before saving. Your draft is still here.';
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _tagInputFocus.canRequestFocus) {
+            _tagInputFocus.requestFocus();
+          }
+        });
+        return;
+      }
+    } else if (pendingTag.isNotEmpty) {
+      _lastTagInput = '';
+      _tagInput.clear();
+    }
     final draft = _buildDraft();
     final violation = LocalNoteContentBudget.validateDraft(
       draft,
@@ -2348,15 +2378,20 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     }
   }
 
+  bool _canHandleImagePaste() =>
+      mounted &&
+      !widget.isDialogOpen() &&
+      !_saving &&
+      !widget.busy &&
+      !_mediaBusy &&
+      !_doc.isReadOnly &&
+      _editorScopeFocus.hasFocus &&
+      !_tagInputFocus.hasFocus;
+
   Future<void> _onImagePasted(
     Future<Uint8List> Function() readBytes,
   ) async {
-    if (!mounted ||
-        widget.isDialogOpen() ||
-        _saving ||
-        widget.busy ||
-        _mediaBusy ||
-        _doc.isReadOnly) {
+    if (!_canHandleImagePaste()) {
       return;
     }
     if (_doc.imageCount >= kLocalMaxImagesPerNote) {
@@ -2965,251 +3000,260 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     var checklistIdx = 0;
     var imageIdx = 0;
 
-    return Shortcuts(
-      shortcuts: buildLocalEditorShortcuts(platform),
-      child: Actions(
-        actions: <Type, Action<Intent>>{
-          SaveLocalNoteIntent: CallbackAction<SaveLocalNoteIntent>(
-            onInvoke: (_) {
-              _submitFromShortcut();
-              return null;
-            },
-          ),
-          CloseLocalWorkspaceIntent: CallbackAction<CloseLocalWorkspaceIntent>(
-            onInvoke: (_) {
-              if (!disabled) {
-                widget.onCancel();
-              }
-              return null;
-            },
-          ),
-        },
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(AppSpace.md),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          MonoLabel(_editorHeadingLabel()),
-                          const SizedBox(height: 2),
-                          const Text(
-                            'Device-local note',
-                            style: AppType.bodySm,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (widget.onDelete != null)
-                      OutlinedButton.icon(
-                        focusNode: _deleteButtonFocus,
-                        onPressed: disabled ? null : widget.onDelete,
-                        icon: const Icon(Icons.delete_outline, size: 18),
-                        label: const Text('Delete'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.error,
-                          side: const BorderSide(
-                            color: AppColors.error,
-                            width: AppStroke.hairline,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpace.md),
-                TextField(
-                  focusNode: _titleFocus,
-                  controller: _title,
-                  enabled: !disabled,
-                  maxLength: kLocalMaxTitleLength,
-                  maxLengthEnforcement: MaxLengthEnforcement.none,
-                  decoration: const InputDecoration(
-                    labelText: 'Title',
-                    hintText: 'Note title',
-                  ),
-                ),
-                const SizedBox(height: AppSpace.sm),
-                _buildTagsSection(disabled),
-                const SizedBox(height: AppSpace.md),
-                _buildToolbar(disabled),
-                if (_mediaBusy) ...<Widget>[
-                  const SizedBox(height: AppSpace.xs),
-                  const LinearProgressIndicator(minHeight: 2),
-                ],
-                if (_mediaStatus case final note?) ...<Widget>[
-                  const SizedBox(height: AppSpace.xs),
-                  Semantics(
-                    liveRegion: true,
-                    child: MonoLabel(note, color: AppColors.signal),
-                  ),
-                ],
-                const SizedBox(height: AppSpace.sm),
-                if (_blocks.isEmpty)
-                  EditorialModule(
-                    padding: const EdgeInsets.all(AppSpace.sm + 4),
-                    fill: AppColors.surfaceLowest,
-                    child: Text(
-                      widget.session.kind == NoteKind.todo
-                          ? 'No items yet. Use Add item, Add text, or Add image above.'
-                          : 'No blocks yet. Use Add text, Add item, or Add image above.',
-                      style: AppType.bodySm,
-                    ),
-                  )
-                else
-                  for (var i = 0; i < _blocks.length; i++)
-                    _buildBlockRow(
-                      index: i,
-                      block: _blocks[i],
-                      disabled: disabled,
-                      proseIndex: !_blocks[i].isImage && !_blocks[i].isChecklist
-                          ? ++proseIdx
-                          : proseIdx,
-                      checklistIndex: _blocks[i].isChecklist
-                          ? ++checklistIdx
-                          : checklistIdx,
-                      imageIndex: _blocks[i].isImage ? ++imageIdx : imageIdx,
-                      totalImages: totalImages,
-                    ),
-                const SizedBox(height: AppSpace.md),
-                Wrap(
-                  spacing: AppSpace.lg,
-                  runSpacing: AppSpace.xs,
-                  children: <Widget>[
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Switch(
-                          value: _pinned,
-                          onChanged: disabled
-                              ? null
-                              : (value) {
-                                  setState(() => _pinned = value);
-                                  _markDirty();
-                                },
-                        ),
-                        const Text('Pinned', style: AppType.bodyMd),
-                      ],
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Switch(
-                          value: _important,
-                          onChanged: disabled
-                              ? null
-                              : (value) {
-                                  setState(() => _important = value);
-                                  _markDirty();
-                                },
-                        ),
-                        const Text('Important', style: AppType.bodyMd),
-                      ],
-                    ),
-                  ],
-                ),
-                if (_error case final message?) ...<Widget>[
-                  const SizedBox(height: AppSpace.md),
-                  Semantics(
-                    liveRegion: true,
-                    child: EditorialModule(
-                      fill: AppColors.errorContainer,
-                      padding: const EdgeInsets.all(AppSpace.sm + 4),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            message,
-                            style: AppType.bodySm
-                                .copyWith(color: AppColors.onErrorContainer),
-                          ),
-                          if (_isConflict) ...<Widget>[
-                            const SizedBox(height: AppSpace.sm),
-                            Wrap(
-                              spacing: AppSpace.sm,
-                              runSpacing: AppSpace.sm,
-                              children: <Widget>[
-                                if (widget.session.original != null)
-                                  OutlinedButton(
-                                    focusNode: _reloadNewerFocus,
-                                    onPressed:
-                                        disabled ? null : widget.onReloadNewer,
-                                    child: const Text('Reload newer version'),
-                                  ),
-                                ElevatedButton(
-                                  focusNode: _saveAsCopyFocus,
-                                  onPressed: saveDisabled
-                                      ? null
-                                      : () => _submit(saveAsCopy: true),
-                                  child: const Text('Save as copy'),
-                                ),
-                              ],
+    return Focus(
+      focusNode: _editorScopeFocus,
+      canRequestFocus: false,
+      skipTraversal: true,
+      child: Shortcuts(
+        shortcuts: buildLocalEditorShortcuts(platform),
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            SaveLocalNoteIntent: CallbackAction<SaveLocalNoteIntent>(
+              onInvoke: (_) {
+                _submitFromShortcut();
+                return null;
+              },
+            ),
+            CloseLocalWorkspaceIntent:
+                CallbackAction<CloseLocalWorkspaceIntent>(
+              onInvoke: (_) {
+                if (!disabled) {
+                  widget.onCancel();
+                }
+                return null;
+              },
+            ),
+          },
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(AppSpace.md),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            MonoLabel(_editorHeadingLabel()),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Device-local note',
+                              style: AppType.bodySm,
                             ),
                           ],
-                        ],
+                        ),
                       ),
+                      if (widget.onDelete != null)
+                        OutlinedButton.icon(
+                          focusNode: _deleteButtonFocus,
+                          onPressed: disabled ? null : widget.onDelete,
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          label: const Text('Delete'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.error,
+                            side: const BorderSide(
+                              color: AppColors.error,
+                              width: AppStroke.hairline,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpace.md),
+                  TextField(
+                    focusNode: _titleFocus,
+                    controller: _title,
+                    enabled: !disabled,
+                    maxLength: kLocalMaxTitleLength,
+                    maxLengthEnforcement: MaxLengthEnforcement.none,
+                    decoration: const InputDecoration(
+                      labelText: 'Title',
+                      hintText: 'Note title',
                     ),
                   ),
-                ],
-                const SizedBox(height: AppSpace.lg),
-                Wrap(
-                  spacing: AppSpace.sm,
-                  runSpacing: AppSpace.sm,
-                  alignment: WrapAlignment.end,
-                  children: <Widget>[
-                    OutlinedButton(
-                      onPressed: disabled ? null : widget.onCancel,
-                      child: const Text('Cancel'),
+                  const SizedBox(height: AppSpace.sm),
+                  _buildTagsSection(disabled),
+                  const SizedBox(height: AppSpace.md),
+                  _buildToolbar(disabled),
+                  if (_mediaBusy) ...<Widget>[
+                    const SizedBox(height: AppSpace.xs),
+                    const LinearProgressIndicator(minHeight: 2),
+                  ],
+                  if (_mediaStatus case final note?) ...<Widget>[
+                    const SizedBox(height: AppSpace.xs),
+                    Semantics(
+                      liveRegion: true,
+                      child: MonoLabel(note, color: AppColors.signal),
                     ),
-                    Tooltip(
-                      message: _mediaBusy
-                          ? 'Wait for image processing to finish'
-                          : 'Save note ($saveShortcut)',
-                      child: ElevatedButton(
-                        focusNode: _saveButtonFocus,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.signal,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: saveDisabled ? null : () => _submit(),
-                        child: _saving
-                            ? const SizedBox(
-                                height: 18,
-                                width: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    Colors.white,
+                  ],
+                  const SizedBox(height: AppSpace.sm),
+                  if (_blocks.isEmpty)
+                    EditorialModule(
+                      padding: const EdgeInsets.all(AppSpace.sm + 4),
+                      fill: AppColors.surfaceLowest,
+                      child: Text(
+                        widget.session.kind == NoteKind.todo
+                            ? 'No items yet. Use Add item, Add text, or Add image above.'
+                            : 'No blocks yet. Use Add text, Add item, or Add image above.',
+                        style: AppType.bodySm,
+                      ),
+                    )
+                  else
+                    for (var i = 0; i < _blocks.length; i++)
+                      _buildBlockRow(
+                        index: i,
+                        block: _blocks[i],
+                        disabled: disabled,
+                        proseIndex:
+                            !_blocks[i].isImage && !_blocks[i].isChecklist
+                                ? ++proseIdx
+                                : proseIdx,
+                        checklistIndex: _blocks[i].isChecklist
+                            ? ++checklistIdx
+                            : checklistIdx,
+                        imageIndex: _blocks[i].isImage ? ++imageIdx : imageIdx,
+                        totalImages: totalImages,
+                      ),
+                  const SizedBox(height: AppSpace.md),
+                  Wrap(
+                    spacing: AppSpace.lg,
+                    runSpacing: AppSpace.xs,
+                    children: <Widget>[
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Switch(
+                            value: _pinned,
+                            onChanged: disabled
+                                ? null
+                                : (value) {
+                                    setState(() => _pinned = value);
+                                    _markDirty();
+                                  },
+                          ),
+                          const Text('Pinned', style: AppType.bodyMd),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Switch(
+                            value: _important,
+                            onChanged: disabled
+                                ? null
+                                : (value) {
+                                    setState(() => _important = value);
+                                    _markDirty();
+                                  },
+                          ),
+                          const Text('Important', style: AppType.bodyMd),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (_error case final message?) ...<Widget>[
+                    const SizedBox(height: AppSpace.md),
+                    Semantics(
+                      liveRegion: true,
+                      child: EditorialModule(
+                        fill: AppColors.errorContainer,
+                        padding: const EdgeInsets.all(AppSpace.sm + 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              message,
+                              style: AppType.bodySm
+                                  .copyWith(color: AppColors.onErrorContainer),
+                            ),
+                            if (_isConflict) ...<Widget>[
+                              const SizedBox(height: AppSpace.sm),
+                              Wrap(
+                                spacing: AppSpace.sm,
+                                runSpacing: AppSpace.sm,
+                                children: <Widget>[
+                                  if (widget.session.original != null)
+                                    OutlinedButton(
+                                      focusNode: _reloadNewerFocus,
+                                      onPressed: disabled
+                                          ? null
+                                          : widget.onReloadNewer,
+                                      child: const Text('Reload newer version'),
+                                    ),
+                                  ElevatedButton(
+                                    focusNode: _saveAsCopyFocus,
+                                    onPressed: saveDisabled
+                                        ? null
+                                        : () => _submit(saveAsCopy: true),
+                                    child: const Text('Save as copy'),
                                   ),
-                                ),
-                              )
-                            : const Text('Save'),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: AppSpace.xs + 2),
-                Wrap(
-                  spacing: AppSpace.md,
-                  runSpacing: AppSpace.xs,
-                  alignment: WrapAlignment.spaceBetween,
-                  children: <Widget>[
-                    MonoLabel(
-                      '$_wordCount / ${_wordLimit.label}',
-                      color: overWords ? AppColors.error : AppColors.slateData,
-                    ),
-                    MonoLabel(
-                      '$saveShortcut TO SAVE · ESC TO CLOSE',
-                      color: AppColors.slateData,
-                    ),
-                  ],
-                ),
-              ],
+                  const SizedBox(height: AppSpace.lg),
+                  Wrap(
+                    spacing: AppSpace.sm,
+                    runSpacing: AppSpace.sm,
+                    alignment: WrapAlignment.end,
+                    children: <Widget>[
+                      OutlinedButton(
+                        onPressed: disabled ? null : widget.onCancel,
+                        child: const Text('Cancel'),
+                      ),
+                      Tooltip(
+                        message: _mediaBusy
+                            ? 'Wait for image processing to finish'
+                            : 'Save note ($saveShortcut)',
+                        child: ElevatedButton(
+                          focusNode: _saveButtonFocus,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.signal,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: saveDisabled ? null : () => _submit(),
+                          child: _saving
+                              ? const SizedBox(
+                                  height: 18,
+                                  width: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      Colors.white,
+                                    ),
+                                  ),
+                                )
+                              : const Text('Save'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpace.xs + 2),
+                  Wrap(
+                    spacing: AppSpace.md,
+                    runSpacing: AppSpace.xs,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: <Widget>[
+                      MonoLabel(
+                        '$_wordCount / ${_wordLimit.label}',
+                        color:
+                            overWords ? AppColors.error : AppColors.slateData,
+                      ),
+                      MonoLabel(
+                        '$saveShortcut TO SAVE · ESC TO CLOSE',
+                        color: AppColors.slateData,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

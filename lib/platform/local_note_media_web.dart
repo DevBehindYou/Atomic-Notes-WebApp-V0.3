@@ -376,42 +376,84 @@ final class _WebLocalImageAdapter implements LocalEditorImageAdapter {
 
   @override
   void Function() listenForImagePaste(
-    void Function(Future<Uint8List> Function() readBytes) onImage,
-  ) {
+    void Function(Future<Uint8List> Function() readBytes) onImage, {
+    bool Function()? canHandlePaste,
+  }) {
     final listener = ((JSAny? rawEvent) {
       if (rawEvent == null) return;
       final event = rawEvent as _ClipboardEvent;
+      final alreadyPrevented =
+          event.getProperty<JSBoolean?>('defaultPrevented'.toJS)?.toDart ??
+              false;
+      if (alreadyPrevented) return;
+      if (canHandlePaste != null && !canHandlePaste()) return;
       final data = event.clipboardData;
       if (data == null) return;
+
+      void consumeBlob(_Blob file) {
+        event.preventDefault();
+        onImage(() async {
+          if (file.size > kLocalMaxSourceImageBytes) {
+            throw const LocalMediaException(
+              'Choose a smaller image (under 8 MB).',
+            );
+          }
+          final buf = await file.arrayBuffer().toDart;
+          return buf.toDart.asUint8List();
+        });
+      }
+
       final items = data.getProperty<JSObject?>('items'.toJS);
-      if (items == null) return;
-      final length =
-          items.getProperty<JSNumber?>('length'.toJS)?.toDartInt ?? 0;
-      for (var i = 0; i < length; i++) {
-        final item = items.callMethodVarArgs<JSObject?>(
-          'item'.toJS,
-          <JSAny?>[i.toJS],
-        );
-        final itemObj = item ?? items.getProperty<JSObject?>('$i'.toJS);
-        if (itemObj == null) continue;
-        final kind = itemObj.getProperty<JSString?>('kind'.toJS)?.toDart;
-        final type = itemObj.getProperty<JSString?>('type'.toJS)?.toDart ?? '';
-        if (kind == 'file' && type.startsWith('image/')) {
+      final itemCount =
+          items?.getProperty<JSNumber?>('length'.toJS)?.toDartInt ?? 0;
+      if (items != null && itemCount > 0) {
+        for (var i = 0; i < itemCount; i++) {
+          // DataTransferItemList has no `.item()` method; use indexed access.
+          final itemObj = items.getProperty<JSObject?>('$i'.toJS);
+          if (itemObj == null) continue;
+          final kind = itemObj.getProperty<JSString?>('kind'.toJS)?.toDart;
+          if (kind != 'file') continue;
+          final rawType =
+              (itemObj.getProperty<JSString?>('type'.toJS)?.toDart ?? '')
+                  .trim()
+                  .toLowerCase();
+          if (rawType.isNotEmpty &&
+              !kLocalSupportedImageMimeTypes.contains(rawType)) {
+            continue;
+          }
+          final getAsFileProp = itemObj.getProperty<JSAny?>('getAsFile'.toJS);
+          if (!getAsFileProp.isA<JSFunction>()) continue;
           final file = itemObj.callMethodVarArgs<JSObject?>(
             'getAsFile'.toJS,
             const <JSAny?>[],
           ) as _Blob?;
           if (file == null) continue;
-          event.preventDefault();
-          onImage(() async {
-            if (file.size > kLocalMaxSourceImageBytes) {
-              throw const LocalMediaException(
-                'Choose a smaller image (under 8 MB).',
-              );
-            }
-            final buf = await file.arrayBuffer().toDart;
-            return buf.toDart.asUint8List();
-          });
+          if (rawType.isEmpty) {
+            final fileType =
+                (file.getProperty<JSString?>('type'.toJS)?.toDart ?? '')
+                    .trim()
+                    .toLowerCase();
+            if (!kLocalSupportedImageMimeTypes.contains(fileType)) continue;
+          }
+          consumeBlob(file);
+          return;
+        }
+        return;
+      }
+
+      final files = data.getProperty<JSObject?>('files'.toJS);
+      final fileCount =
+          files?.getProperty<JSNumber?>('length'.toJS)?.toDartInt ?? 0;
+      if (files != null && fileCount > 0) {
+        for (var i = 0; i < fileCount; i++) {
+          final file = files.getProperty<JSObject?>('$i'.toJS) as _Blob?;
+          if (file == null) continue;
+          final fileType =
+              (file.getProperty<JSString?>('type'.toJS)?.toDart ?? '')
+                  .trim()
+                  .toLowerCase();
+          if (!kLocalSupportedImageMimeTypes.contains(fileType)) continue;
+          consumeBlob(file);
           return;
         }
       }

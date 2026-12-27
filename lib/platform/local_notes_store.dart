@@ -151,6 +151,7 @@ final class LocalNoteDraft {
     List<LocalTodoItem> items = const <LocalTodoItem>[],
     this.pinned = false,
     this.important = false,
+    this.convertedFromTodo = false,
   }) : items = List<LocalTodoItem>.unmodifiable(items);
 
   final String id;
@@ -160,6 +161,12 @@ final class LocalNoteDraft {
   final List<LocalTodoItem> items;
   final bool pinned;
   final bool important;
+
+  /// Purely in-memory provenance flag set only by [LocalNoteDocument.toDraft]
+  /// when converting a legacy `NoteKind.todo` note to ordinary plain
+  /// `NoteKind.text` with zero surviving checklist items/styles/tags/images.
+  /// Never persisted to storage or wire JSON.
+  final bool convertedFromTodo;
 
   bool get isEmptyContent {
     if (title.trim().isNotEmpty) return false;

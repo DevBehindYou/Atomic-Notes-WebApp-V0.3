@@ -26,6 +26,7 @@ final class _FakeImageAdapter implements LocalEditorImageAdapter {
   int pickCalls = 0;
   int compressCalls = 0;
   void Function(Future<Uint8List> Function() readBytes)? _pasteHandler;
+  bool Function()? _canHandlePaste;
 
   @override
   Future<LocalImageSelection?> pickAndCompressImage({
@@ -61,14 +62,22 @@ final class _FakeImageAdapter implements LocalEditorImageAdapter {
 
   @override
   void Function() listenForImagePaste(
-    void Function(Future<Uint8List> Function() readBytes) onImage,
-  ) {
+    void Function(Future<Uint8List> Function() readBytes) onImage, {
+    bool Function()? canHandlePaste,
+  }) {
     _pasteHandler = onImage;
-    return () => _pasteHandler = null;
+    _canHandlePaste = canHandlePaste;
+    return () {
+      _pasteHandler = null;
+      _canHandlePaste = null;
+    };
   }
 
-  void simulatePaste(Future<Uint8List> Function() reader) {
-    _pasteHandler?.call(reader);
+  bool simulatePaste(Future<Uint8List> Function() reader) {
+    if (_pasteHandler == null) return false;
+    if (_canHandlePaste != null && !_canHandlePaste!()) return false;
+    _pasteHandler!(reader);
+    return true;
   }
 }
 
@@ -77,6 +86,7 @@ final class _ConvertingFakeStore implements LocalNotesStore {
   int _seq = 0;
   int createCalls = 0;
   int updateCalls = 0;
+  bool failNextUpdate = false;
 
   void seed(LocalNoteRecord rec) => records[rec.id] = rec;
 
@@ -114,6 +124,10 @@ final class _ConvertingFakeStore implements LocalNotesStore {
     required LocalNoteDraft draft,
   }) async {
     updateCalls++;
+    if (failNextUpdate) {
+      failNextUpdate = false;
+      throw const LocalStoreException(LocalStoreFailure.storageError);
+    }
     if (draft.kind != expected.kind &&
         !LocalNoteDocument.isValidTodoToTextConversion(
           expected: expected,
@@ -390,6 +404,7 @@ void main() {
     expect(saveBtn.onPressed, isNull);
 
     // Close editor while pick is pending, then resolve late callback safely.
+    await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Cancel'));
     await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
     await tester.pumpAndSettle();
     media.pickGate!.complete(
@@ -467,5 +482,266 @@ void main() {
       tester.widget<TextField>(bodyField).controller!.text.split(' ').length,
       3000,
     );
+  });
+
+  testWidgets(
+      'R1 paste guard respects search focus, modal dialog, and busy state',
+      (tester) async {
+    _setSize(tester, const Size(1280, 800));
+    final store = _ConvertingFakeStore();
+    final media = _FakeImageAdapter();
+    await tester.pumpWidget(
+      LocalWorkspaceApp(storeFactory: () async => store, imageAdapter: media),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+
+    // Search focused in wide split pane -> paste not consumed.
+    await tester.tap(find.widgetWithText(TextField, 'Search notes'));
+    await tester.pumpAndSettle();
+    expect(media.simulatePaste(() async => _tinyJpegBytes), isFalse);
+    await tester.pumpAndSettle();
+    expect(media.compressCalls, 0);
+
+    // Focus Body -> paste accepted and inserts image.
+    await tester.tap(find.widgetWithText(TextField, 'Body'));
+    await tester.pumpAndSettle();
+    expect(media.simulatePaste(() async => _tinyJpegBytes), isTrue);
+    await tester.pumpAndSettle();
+    expect(media.compressCalls, 1);
+    expect(find.text('Add image (1/3)'), findsOneWidget);
+
+    // Modal dialog open (Shortcuts) -> paste not consumed.
+    await tester.tap(find.text('Shortcuts'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keyboard shortcuts'), findsOneWidget);
+    expect(media.simulatePaste(() async => _tinyJpegBytes), isFalse);
+    await tester.pumpAndSettle();
+    expect(media.compressCalls, 1);
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Close'));
+    await tester.pumpAndSettle();
+
+    // Focus Add tag -> paste not consumed.
+    await tester.tap(find.widgetWithText(TextField, 'Add tag'));
+    await tester.pumpAndSettle();
+    expect(media.simulatePaste(() async => _tinyJpegBytes), isFalse);
+    await tester.pumpAndSettle();
+    expect(media.compressCalls, 1);
+  });
+
+  testWidgets(
+      'R4 pending valid tag commits on Save/Ctrl+Enter/retry and invalid tag blocks writes',
+      (tester) async {
+    _setSize(tester, const Size(1280, 800));
+    final store = _ConvertingFakeStore();
+    await tester.pumpWidget(
+      LocalWorkspaceApp(storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Valid pending tag commits on Save.
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Title'), 'First');
+    await tester.enterText(find.widgetWithText(TextField, 'Add tag'), 'topic');
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(store.createCalls, 1);
+    expect(
+      LocalNoteDocument.fromRecord(store.records.values.single).tags,
+      <String>['topic'],
+    );
+    expect(find.text('#topic'), findsOneWidget);
+
+    // 2. Valid pending tag commits via Ctrl+Enter.
+    await tester.enterText(find.widgetWithText(TextField, 'Add tag'), 'second');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(store.updateCalls, 1);
+    expect(
+      LocalNoteDocument.fromRecord(store.records.values.single).tags,
+      <String>['topic', 'second'],
+    );
+
+    // 2b. Valid pending tag survives a storage error and commits on Retry.
+    store.failNextUpdate = true;
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Add tag'), 'retried');
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(store.updateCalls, 2);
+    expect(find.text('#retried'), findsOneWidget);
+    expect(
+      LocalNoteDocument.fromRecord(store.records.values.single).tags,
+      <String>['topic', 'second'],
+    );
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(store.updateCalls, 3);
+    expect(
+      LocalNoteDocument.fromRecord(store.records.values.single).tags,
+      <String>['topic', 'second', 'retried'],
+    );
+
+    // 3. Invalid pending tag blocks Save, Ctrl+Enter, and Cancel triggers discard guard.
+    const tooLong = '1234567890123456';
+    await tester.enterText(find.widgetWithText(TextField, 'Add tag'), tooLong);
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(store.updateCalls, 3);
+    expect(find.text(kLocalTagLengthMessage), findsOneWidget);
+    expect(find.textContaining('Fix or clear the pending tag'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Add tag'))
+          .controller!
+          .text,
+      tooLong,
+    );
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(store.updateCalls, 3);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Add tag'))
+          .controller!
+          .text,
+      tooLong,
+    );
+
+    await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Cancel'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Keep editing'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Add tag'))
+          .controller!
+          .text,
+      tooLong,
+    );
+  });
+
+  testWidgets(
+      'R4 Save as copy blocks invalid tag and commits valid pending tag',
+      (tester) async {
+    _setSize(tester, const Size(1280, 800));
+    final store = _ConvertingFakeStore();
+    const id = '00000000-0000-4000-8000-00000000c439';
+    final now = nextLocalTimestampUtc();
+    store.seed(
+      LocalNoteRecord(
+        id: id,
+        kind: NoteKind.text,
+        title: 'Base',
+        body: 'Original',
+        items: const <LocalTodoItem>[],
+        pinned: false,
+        important: false,
+        deleted: false,
+        createdAt: now,
+        updatedAt: now,
+        locked: false,
+        unsupported: false,
+        contentSig: 'sig_1',
+      ),
+    );
+    await tester.pumpWidget(
+      LocalWorkspaceApp(storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Base'));
+    await tester.pumpAndSettle();
+    // Simulate external change from another tab.
+    store.seed(
+      LocalNoteRecord(
+        id: id,
+        kind: NoteKind.text,
+        title: 'Base',
+        body: 'External edit',
+        items: const <LocalTodoItem>[],
+        pinned: false,
+        important: false,
+        deleted: false,
+        createdAt: now,
+        updatedAt: nextLocalTimestampUtc(priorIso: now),
+        locked: false,
+        unsupported: false,
+        contentSig: 'sig_2',
+      ),
+    );
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Body'), 'Local edit');
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ElevatedButton, 'Save as copy'), findsOneWidget);
+
+    // Invalid pending tag blocks Save as copy.
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Add tag'),
+      '1234567890123456',
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(ElevatedButton, 'Save as copy'),
+    );
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save as copy'));
+    await tester.pumpAndSettle();
+    expect(store.createCalls, 0);
+    expect(find.text(kLocalTagLengthMessage), findsOneWidget);
+
+    // Fix tag to valid pending text -> Save as copy commits it.
+    await tester.enterText(find.widgetWithText(TextField, 'Add tag'), 'copied');
+    await tester.ensureVisible(
+      find.widgetWithText(ElevatedButton, 'Save as copy'),
+    );
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save as copy'));
+    await tester.pumpAndSettle();
+    expect(store.createCalls, 1);
+    final copy = store.records.values.firstWhere((r) => r.id != id);
+    expect(LocalNoteDocument.fromRecord(copy).tags, <String>['copied']);
+  });
+
+  testWidgets(
+      'R5 explicit emoji and Indic tags are searchable by displayed label',
+      (tester) async {
+    _setSize(tester, const Size(1280, 800));
+    final store = _ConvertingFakeStore();
+    await tester.pumpWidget(
+      LocalWorkspaceApp(storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Title'), 'Launch');
+    for (final tag in <String>['🚀', 'किं']) {
+      await tester.enterText(find.widgetWithText(TextField, 'Add tag'), tag);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Add tag'));
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    for (final q in <String>['#🚀', '#किं']) {
+      await tester.enterText(find.widgetWithText(TextField, 'Search notes'), q);
+      await tester.pumpAndSettle();
+      expect(find.text('RESULTS (1)'), findsOneWidget, reason: 'Failed for $q');
+    }
   });
 }

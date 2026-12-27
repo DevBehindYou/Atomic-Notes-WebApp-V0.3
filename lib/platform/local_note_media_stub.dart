@@ -26,8 +26,9 @@ final class _UnsupportedLocalImageAdapter implements LocalEditorImageAdapter {
 
   @override
   void Function() listenForImagePaste(
-    void Function(Future<Uint8List> Function() readBytes) onImage,
-  ) =>
+    void Function(Future<Uint8List> Function() readBytes) onImage, {
+    bool Function()? canHandlePaste,
+  }) =>
       () {};
 }
 

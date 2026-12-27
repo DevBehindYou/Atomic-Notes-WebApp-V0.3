@@ -603,5 +603,171 @@ void main() {
         throwsA(isA<LocalMediaException>()),
       );
     });
+
+    test(
+        'R2 plain-text conversion from legacy todo works when explicit and rejects arbitrary overwrites',
+        () {
+      final single = _record(
+        kind: NoteKind.todo,
+        items: const <LocalTodoItem>[
+          LocalTodoItem(text: 'Last task', done: true),
+        ],
+        pinned: true,
+        important: true,
+      );
+      final doc = LocalNoteDocument.fromRecord(single);
+      doc.toggleLineChecklist(0);
+      final draft = doc.toDraft(
+        id: single.id,
+        title: single.title,
+        pinned: single.pinned,
+        important: single.important,
+      );
+      expect(draft.kind, NoteKind.text);
+      expect(draft.body, 'Last task');
+      expect(draft.items, isEmpty);
+      expect(draft.convertedFromTodo, isTrue);
+      expect(
+        LocalNoteDocument.isValidTodoToTextConversion(
+          expected: single,
+          draft: draft,
+        ),
+        isTrue,
+      );
+      // Reloaded plain text note decodes cleanly with zero invented content.
+      final reopened = LocalNoteDocument.fromDraft(draft);
+      expect(reopened.lines.single.text, 'Last task');
+      expect(reopened.lines.single.isChecklist, isFalse);
+
+      // Multiple items all toggled to prose also emit plain text cleanly.
+      final multi = _record(
+        kind: NoteKind.todo,
+        items: const <LocalTodoItem>[
+          LocalTodoItem(text: 'One', done: true),
+          LocalTodoItem(text: 'Two', done: false),
+        ],
+      );
+      final multiDoc = LocalNoteDocument.fromRecord(multi);
+      multiDoc.toggleLineChecklist(0);
+      multiDoc.toggleLineChecklist(1);
+      final multiDraft = multiDoc.toDraft(
+        id: multi.id,
+        title: multi.title,
+        pinned: false,
+        important: false,
+      );
+      expect(multiDraft.kind, NoteKind.text);
+      expect(multiDraft.body, 'One\nTwo');
+      expect(multiDraft.items, isEmpty);
+      expect(multiDraft.convertedFromTodo, isTrue);
+      expect(
+        LocalNoteDocument.isValidTodoToTextConversion(
+          expected: multi,
+          draft: multiDraft,
+        ),
+        isTrue,
+      );
+
+      // Non-marker items remain rejected even if convertedFromTodo is set.
+      final badItems = LocalNoteDraft(
+        id: single.id,
+        kind: NoteKind.text,
+        title: single.title,
+        body: 'Last task',
+        items: const <LocalTodoItem>[LocalTodoItem(text: 'Raw item')],
+        convertedFromTodo: true,
+      );
+      expect(
+        LocalNoteDocument.isValidTodoToTextConversion(
+          expected: single,
+          draft: badItems,
+        ),
+        isFalse,
+      );
+    });
+
+    test(
+        'R3 Unicode grapheme counting accepts 14/15 Devanagari clusters and rejects 16',
+        () {
+      const cluster = 'किं';
+      final tag14 = cluster * 14;
+      final tag15 = cluster * 15;
+      final tag16 = cluster * 16;
+      expect(defaultCountLocalGraphemes(cluster), 1);
+      expect(defaultCountLocalGraphemes(tag14), 14);
+      expect(defaultCountLocalGraphemes(tag15), 15);
+      expect(defaultCountLocalGraphemes(tag16), 16);
+
+      for (final valid in <String>[tag14, tag15]) {
+        final todo = _record(
+          kind: NoteKind.todo,
+          items: const <LocalTodoItem>[
+            LocalTodoItem(text: 'Last task', done: true),
+          ],
+          pinned: true,
+        );
+        final doc = LocalNoteDocument.fromRecord(todo);
+        doc.toggleLineChecklist(0);
+        doc.addTag(valid);
+        final draft = doc.toDraft(
+          id: todo.id,
+          title: todo.title,
+          pinned: true,
+          important: false,
+        );
+        expect(
+          LocalNoteDocument.isValidTodoToTextConversion(
+            expected: todo,
+            draft: draft,
+          ),
+          isTrue,
+        );
+        expect(
+          LocalNoteDocument.isMalformedRichRecord(
+            locked: false,
+            kind: draft.kind,
+            body: draft.body,
+            items: draft.items,
+          ),
+          isFalse,
+        );
+        final proj = LocalNoteProjection.fromRecord(
+          _record(kind: draft.kind, body: draft.body, items: draft.items),
+        );
+        expect(proj.isReadOnly, isFalse);
+        expect(proj.tags, <String>[valid]);
+      }
+
+      final doc = LocalNoteDocument.empty();
+      expect(
+        () => doc.addTag(tag16),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            kLocalTagLengthMessage,
+          ),
+        ),
+      );
+      expect(() => doc.setTags(<String>[tag16]), throwsFormatException);
+
+      // Over-limit stored rich tag stays malformed/protected.
+      final badBody = jsonEncode(<String, Object>{
+        'v': 2,
+        'tags': <String>[tag16],
+        'blocks': <Object>[],
+      });
+      expect(
+        LocalNoteDocument.isMalformedRichRecord(
+          locked: false,
+          kind: NoteKind.text,
+          body: badBody,
+          items: const <LocalTodoItem>[
+            LocalTodoItem(text: kLocalRichFormatMarker),
+          ],
+        ),
+        isTrue,
+      );
+    });
   });
 }

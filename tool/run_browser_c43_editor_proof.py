@@ -53,6 +53,7 @@ REQUIRED_SCENARIOS = (
     "image_pick_compress_viewer_and_cancel_remove",
     "save_reload_reopen_and_second_edit",
     "image_confirmed_removal",
+    "clipboard_paste_guards_and_reload",
     "two_tab_conflict_recovery",
     "storage_rejection_and_retry",
     "zero_api_calls",
@@ -920,6 +921,92 @@ def _run_proof() -> dict[str, object]:
                         raise RuntimeError(f"inspect-2 failed: {probe_events.get('inspect-2')}")
                     scenarios["image_confirmed_removal"] = (
                         probe_events["inspect-2"].get("legacyImageCount") == 0
+                    )
+
+                    # 7b. Real DOM ClipboardEvent paste listener verification (R1).
+                    png_b64 = base64.b64encode(sample_png.read_bytes()).decode("ascii")
+
+                    def dispatch_paste(kind: str) -> dict[str, object]:
+                        if kind == "text":
+                            setup = "dt.items.add('ordinary text', 'text/plain');"
+                        elif kind == "svg":
+                            setup = (
+                                "dt.items.add(new File(['<svg/>'], 'x.svg', "
+                                "{type:'image/svg+xml'}));"
+                            )
+                        else:
+                            setup = (
+                                f"const b = Uint8Array.from(atob('{png_b64}'), "
+                                "c => c.charCodeAt(0));"
+                                "dt.items.add(new File([b], 'paste.png', "
+                                "{type:'image/png'}));"
+                            )
+                        expr = (
+                            "(() => {"
+                            "  const dt = new DataTransfer();"
+                            f"  {setup}"
+                            "  const errors = [];"
+                            "  const onErr = e => errors.push(String(e.message || e).slice(0, 120));"
+                            "  window.addEventListener('error', onErr);"
+                            "  const ev = new ClipboardEvent('paste', {"
+                            "    clipboardData: dt, bubbles: true, composed: true, cancelable: true"
+                            "  });"
+                            "  (document.activeElement || document.body).dispatchEvent(ev);"
+                            "  window.removeEventListener('error', onErr);"
+                            "  return {prevented: ev.defaultPrevented, errors};"
+                            "})()"
+                        )
+                        return ws.send_json(
+                            "Runtime.evaluate",
+                            {"expression": expr, "returnByValue": True},
+                        )["result"]["result"]["value"]
+
+                    # Ordinary text paste & unsupported SVG paste while Body focused -> ignored.
+                    _require_textbox(ws, "body")
+                    text_paste = dispatch_paste("text")
+                    svg_paste = dispatch_paste("svg")
+
+                    # Search focused in wide split pane -> ignored.
+                    _require_textbox(ws, "search notes")
+                    search_paste = dispatch_paste("png")
+
+                    # Modal dialog open (Keyboard shortcuts) -> ignored.
+                    _require_tab(ws, "shortcuts", exact=True)
+                    _key(ws, "Enter", "Enter", 13)
+                    _wait_ax(ws, ("keyboard shortcuts", "close"))
+                    modal_paste = dispatch_paste("png")
+                    _key(ws, "Escape", "Escape", 27)
+                    _wait_ax(ws, ("edit mixed note", "add image (0/3)"))
+
+                    # Supported PNG paste while Body focused -> handled without errors, persists on reload.
+                    _require_textbox(ws, "body")
+                    body_paste = dispatch_paste("png")
+                    _wait_ax(ws, ("image added", "add image (1/3)"))
+                    _key(ws, "Enter", "Enter", 13, modifiers=2)  # Ctrl+Enter save
+                    _wait_ax(ws, ("saved in this browser.",))
+                    ws.send_json("Page.reload", {"ignoreCache": True})
+                    _wait_ax(ws, ("offline workspace", "mixed", "1 img"))
+
+                    # Inactive editor (closed list view) -> ignored.
+                    inactive_paste = dispatch_paste("png")
+
+                    # Reopen to confirm pasted image survived reload and return to edit state for step 8.
+                    _require_tab(ws, "legacy checklist")
+                    _key(ws, "Enter", "Enter", 13)
+                    _wait_ax(ws, ("edit mixed note", "#alpha", "add image (1/3)"))
+                    scenarios["clipboard_paste_guards_and_reload"] = (
+                        not text_paste["prevented"]
+                        and not text_paste["errors"]
+                        and not svg_paste["prevented"]
+                        and not svg_paste["errors"]
+                        and not search_paste["prevented"]
+                        and not search_paste["errors"]
+                        and not modal_paste["prevented"]
+                        and not modal_paste["errors"]
+                        and body_paste["prevented"] is True
+                        and not body_paste["errors"]
+                        and not inactive_paste["prevented"]
+                        and not inactive_paste["errors"]
                     )
 
                     # 8. Two-tab conflict recovery (external edit then stale Save).
