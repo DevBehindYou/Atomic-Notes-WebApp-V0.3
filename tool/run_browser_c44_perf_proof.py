@@ -452,10 +452,22 @@ def _ax_textbox_value(ws: c43._CdpWs, name_substring: str) -> str | None:
     return None
 
 
+def _viewport_size(ws: c43._CdpWs) -> tuple[float, float]:
+    res = ws.send_json(
+        "Runtime.evaluate",
+        {"expression": "[window.innerWidth, window.innerHeight]", "returnByValue": True},
+    )
+    vals = res.get("result", {}).get("result", {}).get("value")
+    if isinstance(vals, list) and len(vals) == 2:
+        return float(vals[0]), float(vals[1])
+    return 1280.0, 800.0
+
+
 def _focus_ax_textbox(ws: c43._CdpWs, name_substring: str) -> None:
-    """Clicks the exact center of the matching AX textbox via CDP box model."""
+    """Clicks the exact center of the matching in-viewport AX textbox via CDP box model."""
     want = name_substring.lower()
-    for _ in range(25):
+    vw, vh = _viewport_size(ws)
+    for _ in range(15):
         tree = ws.send_json("Accessibility.getFullAXTree")
         for node in tree.get("result", {}).get("nodes", []):
             role = str(node.get("role", {}).get("value", "")).lower()
@@ -469,18 +481,24 @@ def _focus_ax_textbox(ws: c43._CdpWs, name_substring: str) -> None:
                     cy = (quad[1] + quad[5]) / 2.0
                     width = abs(quad[2] - quad[0])
                     height = abs(quad[5] - quad[1])
-                    if width > 1 and height > 1 and cx >= 0 and cy >= 0:
+                    if width > 1 and height > 1 and 0 <= cx < vw and 0 <= cy < vh:
                         ws.send_json("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})
                         ws.send_json("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})
                         time.sleep(0.08)
                         if want in c43._focused_textbox_name(ws).lower():
                             return
         time.sleep(0.08)
+    # Try Shift+Tab briefly (useful when returning upward from a later block), then forward Tab.
+    for _ in range(15):
+        if want in c43._focused_textbox_name(ws).lower():
+            return
+        c43._key(ws, "Tab", "Tab", 9, modifiers=8)
     c43._require_textbox(ws, name_substring, max_tabs=120)
 
 
 def _try_mouse_click_ax(ws: c43._CdpWs, name_substring: str, *, exact: bool = False) -> bool:
     want = name_substring.lower()
+    vw, vh = _viewport_size(ws)
     tree = ws.send_json("Accessibility.getFullAXTree")
     for node in tree.get("result", {}).get("nodes", []):
         name = str(node.get("name", {}).get("value", "")).strip().lower()
@@ -495,12 +513,41 @@ def _try_mouse_click_ax(ws: c43._CdpWs, name_substring: str, *, exact: bool = Fa
                 cy = (quad[1] + quad[5]) / 2.0
                 width = abs(quad[2] - quad[0])
                 height = abs(quad[5] - quad[1])
-                if width > 1 and height > 1 and cx >= 0 and cy >= 0:
+                if width > 1 and height > 1 and 0 <= cx < vw and 0 <= cy < vh:
                     ws.send_json("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})
                     ws.send_json("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})
                     time.sleep(0.08)
                     return True
     return False
+
+
+def _wait_checkbox_state(ws: c43._CdpWs, label_substring: str, target: str, timeout: float = 3.0) -> str:
+    deadline = time.monotonic() + timeout
+    last = _ax_checkbox_checked(ws, label_substring) or "missing"
+    while time.monotonic() < deadline:
+        if last == target:
+            return last
+        time.sleep(0.1)
+        last = _ax_checkbox_checked(ws, label_substring) or "missing"
+    return last
+
+
+def _toggle_checkbox_and_verify(ws: c43._CdpWs, label_substring: str, target: str = "true") -> None:
+    if _try_mouse_click_ax(ws, label_substring):
+        if _wait_checkbox_state(ws, label_substring, target, timeout=2.0) == target:
+            return
+    # Tab focuses and scrolls the checkbox into view in Flutter Web; Space toggles Material Checkbox.
+    c43._require_tab(ws, label_substring, max_tabs=120)
+    c43._key(ws, " ", "Space", 32)
+    state = _wait_checkbox_state(ws, label_substring, target, timeout=3.0)
+    if state == target:
+        return
+    # Final fallback: click now-scrolled checkbox box center.
+    if _try_mouse_click_ax(ws, label_substring):
+        state = _wait_checkbox_state(ws, label_substring, target, timeout=3.0)
+        if state == target:
+            return
+    raise RuntimeError(f"Checklist toggle did not reach {target!r}, got {state!r}")
 
 
 def _click_ax_name(ws: c43._CdpWs, name_substring: str, *, exact: bool = False) -> str:
@@ -1109,22 +1156,13 @@ def _run_trial(
                     checked_before = _ax_checkbox_checked(ws, "item 1 complete")
                     if checked_before != "false":
                         raise RuntimeError(f"Expected initial checklist state 'false', got {checked_before!r}")
-                    _click_ax_name(ws, "item 1 complete")
-                    deadline_chk = time.monotonic() + 5.0
-                    checked_after = checked_before
-                    while time.monotonic() < deadline_chk:
-                        checked_after = _ax_checkbox_checked(ws, "item 1 complete")
-                        if checked_after == "true":
-                            break
-                        time.sleep(0.1)
-                    if checked_after != "true":
-                        raise RuntimeError(f"Checklist toggle did not reach 'true', got {checked_after!r}")
+                    _toggle_checkbox_and_verify(ws, "item 1 complete", "true")
 
                     # Now focus Body, edit, move caret into 'c44e|dit', and toggle Bold.
                     _drain_long_tasks(ws)
                     _start_frames(ws)
                     t_edit = time.monotonic()
-                    c43._require_textbox(ws, "body", max_tabs=40)
+                    _focus_ax_textbox(ws, "body")
                     c43._key(ws, "End", "End", 35, modifiers=2)
                     ws.send_json("Input.insertText", {"text": " c44edit"})
                     for _ in range(3):
