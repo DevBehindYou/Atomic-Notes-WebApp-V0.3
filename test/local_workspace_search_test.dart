@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:atomic_notes_webapp/database/note.dart' show NoteKind;
+import 'package:atomic_notes_webapp/platform/local_note_document.dart';
 import 'package:atomic_notes_webapp/platform/local_notes_store.dart';
 import 'package:atomic_notes_webapp/platform/local_workspace_search.dart';
 import 'package:atomic_notes_webapp/platform/local_workspace_view.dart';
@@ -668,6 +671,105 @@ void main() {
       expect(find.widgetWithText(FilterChip, 'Pinned'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Important'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    test(
+        'rich-document:v2 projection indexes prose/checklist/tags without raw JSON/base64',
+        () {
+      const tinyJpeg =
+          '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+      final mixedBody = jsonEncode(<String, Object>{
+        'v': 2,
+        'tags': <String>['Alpha'],
+        'blocks': <Map<String, Object>>[
+          <String, Object>{
+            'text': 'Visible prose #inlineTag',
+            'checklist': false,
+            'done': false,
+            'styles': <List<int>>[
+              <int>[0, 7, LocalNoteTextStyle.bold],
+            ],
+          },
+          <String, Object>{
+            'text': 'Pack charger',
+            'checklist': true,
+            'done': true,
+            'styles': <Object>[],
+          },
+          <String, Object>{
+            'text': '',
+            'checklist': false,
+            'done': false,
+            'styles': <Object>[],
+            'image': tinyJpeg,
+          },
+        ],
+      });
+      final mixedRec = _note(
+        id: 'mixed-1',
+        title: 'Mixed demo',
+        body: mixedBody,
+        items: const <LocalTodoItem>[
+          LocalTodoItem(text: kLocalRichFormatMarker),
+        ],
+      );
+      final badFuture = _note(
+        id: 'future-v3',
+        title: 'Future secret',
+        body: '{"v":3,"tags":["hidden"],"blocks":[]}',
+        items: const <LocalTodoItem>[
+          LocalTodoItem(text: 'atomic-notes:rich-document:v3'),
+        ],
+        unsupported: true,
+      );
+      final idx = LocalWorkspaceSearchIndex.fromSnapshot(
+        LocalNotesSnapshot(<LocalNoteRecord>[mixedRec, badFuture]),
+        snapshotRevision: 1,
+      );
+
+      // Explicit tag, inline hashtag, prose, and checklist all match.
+      for (final q in <String>['#alpha', '#inlin', 'visible', 'charger']) {
+        expect(
+          idx
+              .evaluate(LocalSearchQuery(text: q, queryRevision: 1))
+              .items
+              .map((r) => r.id),
+          <String>['mixed-1'],
+          reason: 'Expected mixed-1 for query $q',
+        );
+      }
+      // Raw JSON keys, markers, base64, placeholder "[Image]", and malformed v3 never match.
+      for (final q in <String>[
+        'checklist',
+        'styles',
+        'blocks',
+        'rich-document',
+        '/9j/4aaq',
+        '[image]',
+        'hidden',
+        'future',
+      ]) {
+        expect(
+          idx.evaluate(LocalSearchQuery(text: q, queryRevision: 2)).items,
+          isEmpty,
+          reason: 'Must not match raw/protected token $q',
+        );
+      }
+      // Mixed matches both Notes and To-dos filters; malformed v3 matches neither.
+      expect(
+        idx
+            .evaluate(const LocalSearchQuery(filter: LocalNoteFilter.notes))
+            .items
+            .map((r) => r.id),
+        <String>['mixed-1'],
+      );
+      expect(
+        idx
+            .evaluate(const LocalSearchQuery(filter: LocalNoteFilter.todos))
+            .items
+            .map((r) => r.id),
+        <String>['mixed-1'],
+      );
     });
   });
 }

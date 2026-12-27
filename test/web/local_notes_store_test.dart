@@ -1,11 +1,13 @@
 @TestOn('browser')
 library;
 
+import 'dart:convert';
 import 'dart:js_interop';
 
 import 'package:atomic_notes_webapp/database/note.dart' show NoteKind, newId;
 import 'package:atomic_notes_webapp/database/profile_store.dart';
 import 'package:atomic_notes_webapp/platform/browser_record_boundary.dart';
+import 'package:atomic_notes_webapp/platform/local_note_document.dart';
 import 'package:atomic_notes_webapp/platform/local_notes_store.dart';
 import 'package:atomic_notes_webapp/platform/local_notes_store_web.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -326,6 +328,187 @@ void main() {
       );
     } finally {
       localStore.close();
+    }
+  });
+
+  test(
+      'C43 validated todo->text conversion persists, rejects invalid kind changes, and guards concurrent writes',
+      () async {
+    final owner = 'c43-local-convert-${newId()}';
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    dbs.add(ProfileStore.databaseName(owner));
+
+    final tabA = await LocalProfileNotesStore.open(context: ctx);
+    final tabB = await LocalProfileNotesStore.open(context: ctx);
+    final id = newId();
+    try {
+      await tabA.createNote(
+        LocalNoteDraft(
+          id: id,
+          kind: NoteKind.todo,
+          title: 'Convertible list',
+          body: '',
+          items: const <LocalTodoItem>[
+            LocalTodoItem(text: 'First task', done: true),
+            LocalTodoItem(text: 'Second task', done: false),
+          ],
+          pinned: true,
+          important: true,
+        ),
+      );
+      final snapA = (await tabA.readSnapshot()).byId(id)!;
+      final snapB = (await tabB.readSnapshot()).byId(id)!;
+
+      // Reject unencoded todo -> plain text conversion.
+      await expectLater(
+        tabA.updateNote(
+          expected: snapA,
+          draft: LocalNoteDraft(
+            id: id,
+            kind: NoteKind.text,
+            title: 'Convertible list',
+            body: 'Unencoded plain text',
+          ),
+        ),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.invalidDraft,
+          ),
+        ),
+      );
+
+      // Validated rich-document:v2 conversion succeeds and keeps metadata.
+      final doc = LocalNoteDocument.fromRecord(snapA);
+      doc.addTag('Mixed');
+      doc.toggleLineChecklist(1);
+      final convertedDraft = doc.toDraft(
+        id: id,
+        title: snapA.title,
+        pinned: snapA.pinned,
+        important: snapA.important,
+      );
+      expect(convertedDraft.kind, NoteKind.text);
+      final after = await tabA.updateNote(
+        expected: snapA,
+        draft: convertedDraft,
+      );
+      final converted = after.byId(id)!;
+      expect(converted.kind, NoteKind.text);
+      expect(converted.pinned, isTrue);
+      expect(converted.important, isTrue);
+      expect(converted.items.single.text, kLocalRichFormatMarker);
+
+      // Concurrent stale conversion from Tab B fails with conflict.
+      await expectLater(
+        tabB.updateNote(
+          expected: snapB,
+          draft: convertedDraft,
+        ),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.conflict,
+          ),
+        ),
+      );
+
+      // Reject text -> todo downgrade.
+      await expectLater(
+        tabA.updateNote(
+          expected: converted,
+          draft: LocalNoteDraft(
+            id: id,
+            kind: NoteKind.todo,
+            title: converted.title,
+            body: '',
+            items: const <LocalTodoItem>[LocalTodoItem(text: 'Task')],
+          ),
+        ),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.invalidDraft,
+          ),
+        ),
+      );
+
+      // Delete wins over stale edit/conversion.
+      await tabA.deleteNote(expected: converted);
+      await expectLater(
+        tabB.updateNote(expected: converted, draft: convertedDraft),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.deletedOrMissing,
+          ),
+        ),
+      );
+    } finally {
+      tabA.close();
+      tabB.close();
+    }
+  });
+
+  test('C43 malformed rich-document:v3 stays unsupported and read-only',
+      () async {
+    final owner = 'c43-local-malformed-${newId()}';
+    final ctx = BrowserOwnerContext(owner: owner, epoch: 1);
+    dbs.add(ProfileStore.databaseName(owner));
+
+    final raw = await ProfileStore.open(ctx);
+    final futureId = newId();
+    const ts = '2026-12-27T00:00:00.000Z';
+    try {
+      await raw.commit(await raw.read(), <ProfileNote>[
+        ProfileNote(
+          id: futureId,
+          createdAt: ts,
+          updatedAt: ts,
+          kind: NoteKind.text,
+          title: 'Future doc',
+          body: jsonEncode(<String, Object>{
+            'v': 3,
+            'tags': <String>[],
+            'blocks': <Object>[],
+          }),
+          items: const <({String text, bool done})>[
+            (text: 'atomic-notes:rich-document:v3', done: false),
+          ],
+        ),
+      ]);
+    } finally {
+      raw.close();
+    }
+
+    final store = await LocalProfileNotesStore.open(context: ctx);
+    try {
+      final rec = (await store.readSnapshot()).byId(futureId)!;
+      expect(rec.unsupported, isTrue);
+      await expectLater(
+        store.updateNote(
+          expected: rec,
+          draft: LocalNoteDraft(
+            id: futureId,
+            kind: NoteKind.text,
+            title: 'Overwrite',
+            body: 'plain',
+          ),
+        ),
+        throwsA(
+          isA<LocalStoreException>().having(
+            (e) => e.code,
+            'code',
+            LocalStoreFailure.unsupported,
+          ),
+        ),
+      );
+    } finally {
+      store.close();
     }
   });
 }

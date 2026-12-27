@@ -67,6 +67,41 @@ Map<ShortcutActivator, Intent> buildLocalEditorShortcuts(
   };
 }
 
+/// Intent to toggle an inline formatting style inside the active text block.
+class ToggleLocalStyleIntent extends Intent {
+  const ToggleLocalStyleIntent(this.flag);
+
+  final int flag;
+}
+
+/// Builds note-editor formatting shortcuts (`Ctrl+B/I/U` or `Cmd+B/I/U`).
+/// Leaves browser shortcuts (Find, Tabs, Reload, Zoom, Clipboard, Undo) intact.
+Map<ShortcutActivator, Intent> buildLocalFormatShortcuts(
+  TargetPlatform platform,
+) {
+  final useMeta = localWorkspaceUsesMeta(platform);
+  return <ShortcutActivator, Intent>{
+    SingleActivator(
+      LogicalKeyboardKey.keyB,
+      control: !useMeta,
+      meta: useMeta,
+      includeRepeats: false,
+    ): const ToggleLocalStyleIntent(1),
+    SingleActivator(
+      LogicalKeyboardKey.keyI,
+      control: !useMeta,
+      meta: useMeta,
+      includeRepeats: false,
+    ): const ToggleLocalStyleIntent(2),
+    SingleActivator(
+      LogicalKeyboardKey.keyU,
+      control: !useMeta,
+      meta: useMeta,
+      includeRepeats: false,
+    ): const ToggleLocalStyleIntent(4),
+  };
+}
+
 /// Builds note-list-scoped navigation bindings. Kept outside text fields so
 /// caret movement and page scrolling remain untouched everywhere else.
 Map<ShortcutActivator, Intent> buildLocalNoteListShortcuts() {
@@ -126,6 +161,12 @@ const List<LocalShortcutBinding> kLocalWorkspaceShortcuts =
     keys: 'Ctrl+Enter',
     macKeys: 'Cmd+Enter',
     action: 'Save note (ignored while saving or composing text)',
+  ),
+  LocalShortcutBinding(
+    scope: 'Editor formatting',
+    keys: 'Ctrl+B / I / U',
+    macKeys: 'Cmd+B / I / U',
+    action: 'Toggle bold, italic, or underline on the focused text block',
   ),
   LocalShortcutBinding(
     scope: 'Editor / dialog',

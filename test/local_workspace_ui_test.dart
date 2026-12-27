@@ -771,6 +771,10 @@ void main() {
 
     await _setSurface(tester, const Size(390, 844));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.widgetWithText(OutlinedButton, 'Reload newer version'),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(
       find.widgetWithText(OutlinedButton, 'Reload newer version'),
     );

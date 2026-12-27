@@ -105,3 +105,60 @@ text-editing shortcuts (selection, clipboard, undo/redo, carets) stay intact.
   drafts. Derived index state is rebuilt on snapshot updates and cleared on
   unavailable storage or dispose; monotonic `queryRevision`/`snapshotRevision`
   guards reject stale results.
+
+## Mixed Editor, Tags & Image Workflow (C43)
+
+Matches Atomic Notes App `35b32609` (`docs/NOTE_LIMITS.md`,
+`lib/database/note_document.dart`, `lib/database/note_rich_content.dart`,
+`lib/database/note_word_limit.dart`, `lib/editor/rich_text_controller.dart`,
+`lib/editor/editor_media.dart`, `lib/editor/note_image_viewer.dart`) strictly
+inside the opt-in offline workspace (`ATOMIC_WEB_OFFLINE_WORKSPACE=true`):
+
+- **Supported formats & safe protection:** reads plain text, legacy `todo`,
+  `atomic-notes:task-lines:v1` (escaped task syntax with continuation lines),
+  and `atomic-notes:rich-document:v2` (explicit tags, blocks, UTF-16 style
+  runs, and embedded JPEG blocks). Untouched legacy notes retain exact stored
+  fields. Unknown versions (`rich-document:v3`), malformed JSON, invalid style
+  runs, prose with `done: true`, and corrupt/oversize images stay protected and
+  read-only (`Unsupported note format`) and are excluded from search.
+- **Validated kind conversion:** `LocalProfileNotesStore.updateNote` permits
+  `NoteKind.todo` → `NoteKind.text` only when the replacement carries a valid
+  `task-lines:v1` or `rich-document:v2` payload and matches the original
+  precondition (`id`, `kind`, `contentSig`, `updatedAt`, `serverVersion`,
+  `pinned`, `important`, `locked`, `deleted`). Concurrent edits or deletions
+  fail closed with `conflict` or `deletedOrMissing`.
+- **Tags & formatting:** explicit document tags appear immediately after
+  `Title` (`Title` → `Add tag` → toolbar → `Body`, matching visual order per
+  WCAG 2.4.3). Leading `#` is stripped before counting grapheme clusters
+  (`package:characters`). Formatting (`Bold`/`Italic`/`Underline`/`Strike`/
+  `Heading` + `Ctrl/Cmd+B/I/U`) preserves selection, grapheme clusters, and IME
+  composing ranges. Individual lines switch cleanly between text and checklist
+  while keeping text, compatible styles, order, and unaffected check states.
+- **Images & viewer:** local file selection and clipboard image paste share
+  `inspectLocalImageHeader` (magic-byte sniffing + pre-decode dimension bounds
+  for JPEG/PNG/GIF/WebP) and off-screen canvas compression (`createImageBitmap`
+  with `imageOrientation: 'from-image'`, white alpha flatten, EXIF stripped,
+  JPEG `<= 60,000` raw bytes per new image). Lists render a lightweight type/
+  image-count badge without decoding full-resolution images. The black modal
+  viewer provides proportional sizing, `1×–5×` zoom, double-tap toggle, an
+  accessible `Reset zoom` button, `Escape` close with focus return, cache
+  eviction on close, and explicit removal confirmation (`Cancel` default).
+  Pending media work disables `Save` and ignores late callbacks after closing
+  or switching notes.
+- **Document limits (no silent truncation):** `3,000` words (`LEGACY MAX`
+  preserved for already-over-limit notes), `3` explicit tags (unique
+  case-insensitively, `15` grapheme clusters each; legacy `<= 12` tags up to
+  `40` UTF-16 units preserved and removable), `3` new images (`60,000` raw
+  JPEG bytes each; legacy reader accepts `60 KiB` and extra small images),
+  `180,000` aggregate raw image bytes, `300` UTF-16 title units, `262,144`
+  body chars, `393,216` encrypted payload chars, and `400,000` wire bytes.
+- **List type & filter mapping:**
+  - Plain text or rich text/image without checklists → chip `Text`, matches `Notes`.
+  - Legacy `todo` or encoded checklist-only → chip `Checklist`, `done/total done`,
+    matches `To-dos`.
+  - Mixed (checklists plus prose or images) → chip `Mixed`, `done/total done ·
+    prose · N image(s)`, matches **both** `Notes` and `To-dos`.
+  - Search matches title, non-image block text, explicit tags, and C42 inline
+    hashtags (with URL/Unicode boundary rules), and never matches raw JSON,
+    format markers, style keys, base64, or `[Image]`. No per-tag chips appear
+    on cards or filter strips.

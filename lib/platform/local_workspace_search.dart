@@ -1,4 +1,4 @@
-import '../database/note.dart' show NoteKind;
+import 'local_note_document.dart';
 import 'local_notes_store.dart';
 
 /// Filter category for the local workspace organization strip (C42).
@@ -318,13 +318,15 @@ _ParsedQuery _parseQuery(String raw) {
 final class _IndexedNoteEntry {
   const _IndexedNoteEntry({
     required this.record,
+    required this.projection,
     required this.normalizedText,
-    required this.hashtags,
+    required this.tags,
   });
 
   final LocalNoteRecord record;
+  final LocalNoteProjection projection;
   final String normalizedText;
-  final Set<String> hashtags;
+  final Set<String> tags;
 }
 
 /// Result produced by [LocalWorkspaceSearchIndex.evaluate].
@@ -373,16 +375,20 @@ final class LocalWorkspaceSearchIndex {
     required this.snapshotRevision,
     required List<LocalNoteRecord> unfilteredVisible,
     required List<_IndexedNoteEntry> eligibleEntries,
+    required Map<String, LocalNoteProjection> projections,
   })  : _unfilteredVisible =
             List<LocalNoteRecord>.unmodifiable(unfilteredVisible),
         _eligibleEntries =
-            List<_IndexedNoteEntry>.unmodifiable(eligibleEntries);
+            List<_IndexedNoteEntry>.unmodifiable(eligibleEntries),
+        _projections =
+            Map<String, LocalNoteProjection>.unmodifiable(projections);
 
   factory LocalWorkspaceSearchIndex.empty({int snapshotRevision = 0}) =>
       LocalWorkspaceSearchIndex._(
         snapshotRevision: snapshotRevision,
         unfilteredVisible: const <LocalNoteRecord>[],
         eligibleEntries: const <_IndexedNoteEntry>[],
+        projections: const <String, LocalNoteProjection>{},
       );
 
   factory LocalWorkspaceSearchIndex.fromSnapshot(
@@ -392,19 +398,32 @@ final class LocalWorkspaceSearchIndex {
     final visible = List<LocalNoteRecord>.of(snapshot.visibleNotes)
       ..sort(compareLocalNotes);
     final eligible = <_IndexedNoteEntry>[];
+    final projections = <String, LocalNoteProjection>{};
     for (final record in visible) {
       // Never index deleted, locked, or unsupported records.
       if (!record.isEditable) continue;
+      final projection = LocalNoteProjection.fromRecord(record);
+      if (projection.isReadOnly) continue;
+      projections[record.id] = projection;
       final fields = <String>[
         record.title,
-        record.body,
-        for (final item in record.items) item.text,
+        ...projection.searchableLines,
+      ];
+      final derivedTags = extractInlineHashtags(fields);
+      final combinedTags = <String>{
+        ...derivedTags,
+        for (final tag in projection.tags) tag.toLowerCase(),
+      };
+      final textFields = <String>[
+        ...fields,
+        ...projection.tags,
       ];
       eligible.add(
         _IndexedNoteEntry(
           record: record,
-          normalizedText: normalizeLocalSearchText(fields.join(' ')),
-          hashtags: extractInlineHashtags(fields),
+          projection: projection,
+          normalizedText: normalizeLocalSearchText(textFields.join(' ')),
+          tags: Set<String>.unmodifiable(combinedTags),
         ),
       );
     }
@@ -412,12 +431,19 @@ final class LocalWorkspaceSearchIndex {
       snapshotRevision: snapshotRevision,
       unfilteredVisible: visible,
       eligibleEntries: eligible,
+      projections: projections,
     );
   }
 
   final int snapshotRevision;
   final List<LocalNoteRecord> _unfilteredVisible;
   final List<_IndexedNoteEntry> _eligibleEntries;
+  final Map<String, LocalNoteProjection> _projections;
+
+  /// Returns the cached display projection for an editable record (never
+  /// retains image payloads or raw rich JSON).
+  LocalNoteProjection? projectionFor(LocalNoteRecord record) =>
+      _projections[record.id];
 
   /// Canonical ordering: pinned-first, updatedAt newest-first, ID ascending.
   static int compareLocalNotes(LocalNoteRecord a, LocalNoteRecord b) {
@@ -451,12 +477,11 @@ final class LocalWorkspaceSearchIndex {
     final matches = <LocalNoteRecord>[];
     for (final entry in _eligibleEntries) {
       final record = entry.record;
-      if (query.filter == LocalNoteFilter.notes &&
-          record.kind != NoteKind.text) {
+      final proj = entry.projection;
+      if (query.filter == LocalNoteFilter.notes && !proj.matchesNotesFilter) {
         continue;
       }
-      if (query.filter == LocalNoteFilter.todos &&
-          record.kind != NoteKind.todo) {
+      if (query.filter == LocalNoteFilter.todos && !proj.matchesTodosFilter) {
         continue;
       }
       if (query.pinnedOnly && !record.pinned) continue;
@@ -465,7 +490,7 @@ final class LocalWorkspaceSearchIndex {
       if (!parsed.isEmpty) {
         var tagOk = true;
         for (final prefix in parsed.tagPrefixes) {
-          if (!entry.hashtags.any((tag) => tag.startsWith(prefix))) {
+          if (!entry.tags.any((tag) => tag.startsWith(prefix))) {
             tagOk = false;
             break;
           }
