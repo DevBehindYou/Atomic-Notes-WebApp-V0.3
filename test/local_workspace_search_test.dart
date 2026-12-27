@@ -214,6 +214,100 @@ void main() {
     });
 
     test(
+        'excludes URL fragments from hashtags while keeping (#work), prefixes, and link text search',
+        () {
+      final snap = LocalNotesSnapshot(<LocalNoteRecord>[
+        _note(
+          id: 'real-tag',
+          body: 'Open the sprint (#work), then check the docs.',
+        ),
+        _note(
+          id: 'real-prefix',
+          body: 'See https://example.test/guide/#work (#workshop)',
+        ),
+        _note(
+          id: 'path-fragment',
+          body: 'https://example.test/guide/#work',
+        ),
+        _note(
+          id: 'root-fragment',
+          body: 'https://example.test/#work',
+        ),
+        _note(
+          id: 'query-fragment',
+          body: 'https://example.test/guide?sort=#work',
+        ),
+        _note(
+          id: 'wrapped-fragment',
+          body: '[guide](https://example.test/guide/#work)',
+        ),
+        _note(
+          id: 'wrapped-adjacent-tag',
+          body: '[guide](https://example.test/guide/#other)(#work)',
+        ),
+        _note(
+          id: 'paren-url-fragment',
+          body: 'https://en.wikipedia.org/wiki/Foo_(bar)#work',
+        ),
+        _note(
+          id: 'www-fragment',
+          body: 'www.example.test/guide/#work',
+        ),
+        _note(
+          id: 'mailto-fragment',
+          body: 'mailto:person@example.test#work',
+        ),
+        _note(
+          id: 'proto-rel-fragment',
+          body: '//cdn.example.test/guide/#work',
+        ),
+        _note(
+          id: 'existing-control',
+          body: 'https://example.test/guide#work',
+        ),
+      ]);
+      final index = LocalWorkspaceSearchIndex.fromSnapshot(
+        snap,
+        snapshotRevision: 1,
+      );
+
+      final tagIds = index
+          .evaluate(const LocalSearchQuery(text: '#work'))
+          .items
+          .map((n) => n.id)
+          .toList();
+      expect(
+        tagIds,
+        <String>['real-prefix', 'real-tag', 'wrapped-adjacent-tag'],
+      );
+
+      // Ordinary substring search over links still finds URL notes intact.
+      final linkTextIds = index
+          .evaluate(const LocalSearchQuery(text: 'guide/#work'))
+          .items
+          .map((n) => n.id)
+          .toSet();
+      expect(
+        linkTextIds,
+        <String>{
+          'path-fragment',
+          'proto-rel-fragment',
+          'real-prefix',
+          'wrapped-fragment',
+          'www-fragment',
+        },
+      );
+      expect(
+        index
+            .evaluate(const LocalSearchQuery(text: 'sort=#work'))
+            .items
+            .map((n) => n.id)
+            .toList(),
+        <String>['query-fragment'],
+      );
+    });
+
+    test(
         'combines All/Notes/To-dos/Pinned/Important with stable tie-break ordering',
         () {
       const sameTs = '2026-12-27T01:00:00.000Z';

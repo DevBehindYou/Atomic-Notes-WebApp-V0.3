@@ -44,6 +44,7 @@ REPORT_PATH = ROOT / "ci-browser-c42-search-proof.json"
 REQUIRED_SCENARIOS = (
     "privacy_and_isolation",
     "hashtag_search_and_boundaries",
+    "url_fragment_excluded_link_text_found",
     "combined_type_flag_filters",
     "no_matches_and_reset",
     "zero_writes_durable_digest_unchanged",
@@ -582,9 +583,21 @@ def _run_proof() -> dict[str, object]:
                     search_elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
                     scenarios["hashtag_search_and_boundaries"] = (
                         "homework plain" not in work_ax
+                        and "link reference" not in work_ax
                         and "locked-c42-tag" not in work_ax
                         and "account-only-c42" not in work_ax
                         and "deleted #workshop" not in work_ax
+                    )
+
+                    # 2b. Ordinary substring search over link URLs still finds Link reference.
+                    _select_all_and_clear(ws)
+                    _wait_ax(ws, ("notes (103)",))
+                    ws.send_json("Input.insertText", {"text": "guide/#workshop"})
+                    link_ax = _wait_ax(ws, ("results (1)", "link reference"))
+                    scenarios["url_fragment_excluded_link_text_found"] = (
+                        "link reference" in link_ax
+                        and "workshop agenda" not in link_ax
+                        and "homework plain" not in link_ax
                     )
 
                     # 3. Clear search, combine To-dos + Pinned + Important.
@@ -665,6 +678,7 @@ def _run_proof() -> dict[str, object]:
                     ext_ax = _wait_ax(ws, ("results (1)", "workshop renamed externally"))
                     scenarios["two_tab_external_update_refresh"] = (
                         "external delete candidate" not in ext_ax
+                        and "link reference" not in ext_ax
                         and "workshop renamed externally" in ext_ax
                     )
                 finally:

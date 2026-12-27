@@ -29,6 +29,57 @@ final RegExp _kWhitespaceRegex = RegExp(r'\s+', unicode: true);
 String normalizeLocalSearchText(String input) =>
     input.trim().replaceAll(_kWhitespaceRegex, ' ').toLowerCase();
 
+/// Matches the opening prefix of common URLs (`scheme://`, `mailto:`, `www.`,
+/// and protocol-relative `//host/`). Used strictly inside
+/// [extractInlineHashtags] so URL fragments never produce derived hashtags.
+final RegExp _kUrlStartRegex = RegExp(
+  r'(?:[a-zA-Z][a-zA-Z0-9+.-]*://|mailto:|(?<![\p{L}\p{N}_])www\.|(?<![\p{L}\p{N}_:/])//[\p{L}\p{N}.-]+/)',
+  unicode: true,
+);
+
+/// Linearly masks URL spans with spaces for hashtag derivation while
+/// preserving balanced internal parentheses (e.g. Wikipedia links) and
+/// stopping before closing Markdown/punctuation wrappers such as
+/// `[guide](https://example.test/guide/#work)` or `<https://.../#work>`.
+/// Ordinary substring search still uses the unmasked original text.
+String _maskUrlsForHashtags(String field) {
+  if (!field.contains('#')) return field;
+  final matches = _kUrlStartRegex.allMatches(field).toList();
+  if (matches.isEmpty) return field;
+  final out = StringBuffer();
+  var cursor = 0;
+  for (final match in matches) {
+    if (match.start < cursor) continue;
+    out.write(field.substring(cursor, match.start));
+    var i = match.end;
+    var parenDepth = 0;
+    while (i < field.length) {
+      final code = field.codeUnitAt(i);
+      // Stop on ASCII/common whitespace, angle brackets, quotes, or ']'.
+      if (code <= 0x20 ||
+          code == 0x3C || // <
+          code == 0x3E || // >
+          code == 0x22 || // "
+          code == 0x27 || // '
+          code == 0x5D || // ]
+          code == 0xA0) {
+        break;
+      }
+      if (code == 0x28) {
+        parenDepth++;
+      } else if (code == 0x29) {
+        if (parenDepth == 0) break;
+        parenDepth--;
+      }
+      i++;
+    }
+    out.write(' ');
+    cursor = i;
+  }
+  out.write(field.substring(cursor));
+  return out.toString();
+}
+
 /// Derives unique lowercase inline hashtags from plaintext fields.
 ///
 /// The portable note model has no separate tags field, so tags are derived
@@ -37,7 +88,8 @@ Set<String> extractInlineHashtags(Iterable<String> fields) {
   final tags = <String>{};
   for (final field in fields) {
     if (field.isEmpty) continue;
-    for (final match in _kHashtagRegex.allMatches(field)) {
+    final masked = _maskUrlsForHashtags(field);
+    for (final match in _kHashtagRegex.allMatches(masked)) {
       final tag = match.group(1);
       if (tag == null || tag.isEmpty) continue;
       tags.add(tag.toLowerCase());

@@ -82,12 +82,18 @@ Future<void> _runSeed() async {
           updatedAt: ts,
           title: i == 5
               ? 'Workshop agenda'
-              : (i == 7 ? 'Homework plain' : 'Corpus item $idx'),
+              : (i == 7
+                  ? 'Homework plain'
+                  : (i == 8 ? 'Link reference' : 'Corpus item $idx')),
           body: i == 5
               ? 'Planning #workshop café details'
               : (i == 6
                   ? 'External delete candidate #workshop'
-                  : (i == 7 ? 'Contains homework word only' : 'Filler ' * 20)),
+                  : (i == 7
+                      ? 'Contains homework word only'
+                      : (i == 8
+                          ? 'Docs https://example.test/guide/#workshop and [guide](https://example.test/guide?sort=#workshop)'
+                          : 'Filler ' * 20))),
           items: isTodo
               ? <({String text, bool done})>[
                   (
