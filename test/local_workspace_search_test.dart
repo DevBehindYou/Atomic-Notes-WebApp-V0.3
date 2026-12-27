@@ -308,6 +308,42 @@ void main() {
     });
 
     test(
+        'handles uppercase URL prefixes, Unicode whitespace boundaries, and long words linearly',
+        () {
+      expect(
+        extractInlineHashtags(<String>['WWW.example.test/path/#work']),
+        isEmpty,
+      );
+      expect(
+        extractInlineHashtags(
+          <String>['MAILTO:user@example.test?subject=#work'],
+        ),
+        isEmpty,
+      );
+      expect(
+        extractInlineHashtags(<String>['HTTPS://example.test/guide/#work']),
+        isEmpty,
+      );
+      for (final sep in const <String>[
+        '\u2003',
+        '\u2028',
+        '\u202f',
+        '\u3000'
+      ]) {
+        expect(
+          extractInlineHashtags(
+            <String>['https://example.test/guide/#fragment$sep#work'],
+          ),
+          <String>{'work'},
+          reason:
+              'Expected #work after U+${sep.codeUnitAt(0).toRadixString(16)}',
+        );
+      }
+      final longWord = '${'a' * 16000} #work';
+      expect(extractInlineHashtags(<String>[longWord]), <String>{'work'});
+    });
+
+    test(
         'combines All/Notes/To-dos/Pinned/Important with stable tie-break ordering',
         () {
       const sameTs = '2026-12-27T01:00:00.000Z';
