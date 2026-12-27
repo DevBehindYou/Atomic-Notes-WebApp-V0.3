@@ -131,31 +131,6 @@ def _build_synthetic_jpegs(count: int = 18) -> list[str]:
 def _generate_jpegs_via_chrome(chrome: str, count: int = 18) -> list[str]:
     """Uses headless Chrome's native Canvas2D JPEG encoder for distinct 640x480 JPEGs."""
     with tempfile.TemporaryDirectory() as tmp:
-        html = Path(tmp) / "gen.html"
-        html.write_text(f"""<!doctype html><script>
-const out = [];
-for (let idx = 0; idx < {count}; idx++) {{
-  const c = document.createElement('canvas');
-  c.width = 640; c.height = 480;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = `rgb(${{(idx*37)%255}},${{(idx*73)%255}},${{(idx*113)%255}})`;
-  ctx.fillRect(0, 0, 640, 480);
-  for (let k = 0; k < 24; k++) {{
-    ctx.fillStyle = `rgb(${{(idx*13+k*41)%255}},${{(k*67)%255}},${{(idx*53+k*19)%255}})`;
-    ctx.fillRect((idx*19+k*23)%580, (idx*29+k*17)%420, 80, 60);
-  }}
-  ctx.fillStyle = '#111';
-  ctx.font = 'bold 48px sans-serif';
-  ctx.fillText('SYN ' + idx, 40, 120);
-  const url = c.toDataURL('image/jpeg', 0.78);
-  out.push(url.split(',')[1]);
-}}
-document.title = 'DONE';
-const el = document.createElement('pre');
-el.id = 'data';
-el.textContent = JSON.stringify(out);
-document.body.appendChild(el);
-</script>""", encoding="utf-8")
         dbg = c43.free_port()
         profile = Path(tmp) / "prof"
         proc = subprocess.Popen(
@@ -167,29 +142,45 @@ document.body.appendChild(el);
                 "--disable-default-apps",
                 f"--user-data-dir={profile}",
                 f"--remote-debugging-port={dbg}",
-                html.as_uri(),
+                "about:blank",
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         try:
             c43.wait_cdp(dbg)
-            ws = c43._CdpWs(c43._find_page_ws(dbg, "gen.html"))
+            ws = c43._CdpWs(c43._find_page_ws(dbg, "about:blank"))
             try:
-                for _ in range(40):
-                    val = ws.send_json(
-                        "Runtime.evaluate",
-                        {"expression": "document.getElementById('data')?.textContent || ''", "returnByValue": True},
-                    )["result"]["result"]["value"]
-                    if val:
-                        items = json.loads(val)
-                        assert len(items) == count
-                        for b64 in items:
-                            raw = base64.b64decode(b64)
-                            assert 0 < len(raw) <= 60000, f"Generated JPEG too large: {len(raw)}"
-                        return items
-                    time.sleep(0.1)
-                raise RuntimeError("Timed out generating synthetic JPEGs via Chrome")
+                expr = f"""(() => {{
+  const out = [];
+  for (let idx = 0; idx < {count}; idx++) {{
+    const c = document.createElement('canvas');
+    c.width = 640; c.height = 480;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = `rgb(${{(idx*37)%255}},${{(idx*73)%255}},${{(idx*113)%255}})`;
+    ctx.fillRect(0, 0, 640, 480);
+    for (let k = 0; k < 24; k++) {{
+      ctx.fillStyle = `rgb(${{(idx*13+k*41)%255}},${{(k*67)%255}},${{(idx*53+k*19)%255}})`;
+      ctx.fillRect((idx*19+k*23)%580, (idx*29+k*17)%420, 80, 60);
+    }}
+    ctx.fillStyle = '#111';
+    ctx.font = 'bold 48px sans-serif';
+    ctx.fillText('SYN ' + idx, 40, 120);
+    out.push(c.toDataURL('image/jpeg', 0.78).split(',')[1]);
+  }}
+  return out;
+}})()"""
+                res = ws.send_json(
+                    "Runtime.evaluate",
+                    {"expression": expr, "returnByValue": True},
+                )
+                items = res.get("result", {}).get("result", {}).get("value")
+                if not isinstance(items, list) or len(items) != count:
+                    raise RuntimeError(f"Failed generating synthetic JPEGs via Chrome: {res.get('result', {}).get('exceptionDetails')}")
+                for b64 in items:
+                    raw = base64.b64decode(b64)
+                    assert 0 < len(raw) <= 60000, f"Generated JPEG too large: {len(raw)}"
+                return items
             finally:
                 ws.close()
         finally:
