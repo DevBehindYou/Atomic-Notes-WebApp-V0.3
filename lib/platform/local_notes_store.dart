@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../database/note.dart' show NoteKind;
+import 'local_note_document.dart';
 
 /// Reserved, domain-separated local browser namespace.
 ///
@@ -33,9 +34,10 @@ enum LocalStoreFailure {
 /// Safe typed error for local workspace persistence. Never retains raw DOM
 /// messages, database names, owner identifiers, or note contents.
 final class LocalStoreException implements Exception {
-  const LocalStoreException(this.code);
+  const LocalStoreException(this.code, {this.detail});
 
   final LocalStoreFailure code;
+  final String? detail;
 
   @override
   String toString() => 'LocalStoreException(${code.name})';
@@ -149,6 +151,7 @@ final class LocalNoteDraft {
     List<LocalTodoItem> items = const <LocalTodoItem>[],
     this.pinned = false,
     this.important = false,
+    this.convertedFromTodo = false,
   }) : items = List<LocalTodoItem>.unmodifiable(items);
 
   final String id;
@@ -159,18 +162,53 @@ final class LocalNoteDraft {
   final bool pinned;
   final bool important;
 
-  bool get isEmptyContent =>
-      title.trim().isEmpty &&
-      body.trim().isEmpty &&
-      items.every((item) => item.text.trim().isEmpty);
+  /// Purely in-memory provenance flag set only by [LocalNoteDocument.toDraft]
+  /// when converting a legacy `NoteKind.todo` note to ordinary plain
+  /// `NoteKind.text` with zero surviving checklist items/styles/tags/images.
+  /// Never persisted to storage or wire JSON.
+  final bool convertedFromTodo;
 
-  void validateBounds() {
+  bool get isEmptyContent {
+    if (title.trim().isNotEmpty) return false;
+    if (LocalNoteDocument.hasRichContent(kind: kind, items: items)) {
+      final doc = LocalNoteDocument.fromDraft(this);
+      return !doc.isReadOnly &&
+          doc.tags.isEmpty &&
+          doc.lines.every((line) => !line.isImage && line.text.trim().isEmpty);
+    }
+    return body.trim().isEmpty &&
+        items.every((item) => item.text.trim().isEmpty);
+  }
+
+  void validateBounds({LocalNoteWordLimit? wordLimit}) {
     if (id.isEmpty ||
         title.length > kLocalMaxTitleLength ||
         body.length > kLocalMaxBodyLength ||
         items.length > kLocalMaxChecklistItems ||
         items.any((item) => item.text.length > kLocalMaxItemLength)) {
-      throw const LocalStoreException(LocalStoreFailure.invalidDraft);
+      final detail = title.length > kLocalMaxTitleLength
+          ? kLocalTitleLimitMessage
+          : (body.length > kLocalMaxBodyLength ? kLocalSyncSizeMessage : null);
+      throw LocalStoreException(LocalStoreFailure.invalidDraft, detail: detail);
+    }
+    final budgetViolation = LocalNoteContentBudget.validateDraft(
+      this,
+      wordLimit: wordLimit,
+    );
+    if (budgetViolation != null) {
+      final code = switch (budgetViolation.kind) {
+        LocalLimitKind.images ||
+        LocalLimitKind.encryptedPayload ||
+        LocalLimitKind.wireSize ||
+        LocalLimitKind.body =>
+          LocalStoreFailure.storageLimit,
+        LocalLimitKind.unsupportedFormat => LocalStoreFailure.unsupported,
+        LocalLimitKind.title ||
+        LocalLimitKind.words ||
+        LocalLimitKind.invalidDraft =>
+          LocalStoreFailure.invalidDraft,
+      };
+      throw LocalStoreException(code, detail: budgetViolation.message);
     }
     final approxBytes = utf8
         .encode(
@@ -261,16 +299,26 @@ String nextLocalTimestampUtc({String? priorIso, DateTime? now}) {
   return candidate;
 }
 
-/// Returns true when a plaintext record exceeds C40's safe editor bounds.
+/// Returns true when a plaintext record exceeds safe editor bounds or holds
+/// an unknown/malformed rich-document format that must stay read-only.
 bool isUnsupportedLocalRecord({
   required bool locked,
   required String title,
   required String body,
   required List<LocalTodoItem> items,
+  NoteKind kind = NoteKind.text,
 }) {
   if (locked) return false;
-  return title.length > kLocalMaxTitleLength ||
+  if (title.length > kLocalMaxTitleLength ||
       body.length > kLocalMaxBodyLength ||
       items.length > kLocalMaxChecklistItems ||
-      items.any((item) => item.text.length > kLocalMaxItemLength);
+      items.any((item) => item.text.length > kLocalMaxItemLength)) {
+    return true;
+  }
+  return LocalNoteDocument.isMalformedRichRecord(
+    locked: false,
+    kind: kind,
+    body: body,
+    items: items,
+  );
 }

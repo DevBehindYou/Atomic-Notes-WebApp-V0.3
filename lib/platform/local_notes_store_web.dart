@@ -1,5 +1,6 @@
 import '../database/profile_store.dart';
 import 'browser_record_boundary.dart';
+import 'local_note_document.dart';
 import 'local_notes_store.dart';
 
 const BrowserOwnerContext kLocalBrowserOwnerContext = BrowserOwnerContext(
@@ -50,7 +51,9 @@ final class LocalProfileNotesStore implements LocalNotesStore {
   @override
   Future<LocalNotesSnapshot> createNote(LocalNoteDraft draft) async {
     _checkOpen();
-    draft.validateBounds();
+    draft.validateBounds(
+      wordLimit: const LocalNoteWordLimit(originalWords: 0),
+    );
     try {
       final current = await _store.read();
       if (current.notes.containsKey(draft.id)) {
@@ -96,10 +99,33 @@ final class LocalProfileNotesStore implements LocalNotesStore {
     if (expected.unsupported) {
       throw const LocalStoreException(LocalStoreFailure.unsupported);
     }
-    if (draft.id != expected.id || draft.kind != expected.kind) {
+    if (draft.id != expected.id) {
       throw const LocalStoreException(LocalStoreFailure.invalidDraft);
     }
-    draft.validateBounds();
+    if (draft.kind != expected.kind &&
+        !LocalNoteDocument.isValidTodoToTextConversion(
+          expected: expected,
+          draft: draft,
+        )) {
+      throw const LocalStoreException(
+        LocalStoreFailure.invalidDraft,
+        detail: 'Unsupported note type conversion.',
+      );
+    }
+    final expectedDoc = LocalNoteDocument.fromRecord(expected);
+    if (expectedDoc.isReadOnly) {
+      throw const LocalStoreException(
+        LocalStoreFailure.unsupported,
+        detail: kLocalUnsupportedFormatMessage,
+      );
+    }
+    final originalWords = LocalNoteWordLimit.count(
+      title: expected.title,
+      lines: expectedDoc.lines,
+    );
+    draft.validateBounds(
+      wordLimit: LocalNoteWordLimit(originalWords: originalWords),
+    );
 
     try {
       final current = await _store.read();
@@ -119,7 +145,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
       }
       final updated = ProfileNote(
         id: latest.id,
-        kind: latest.kind,
+        kind: draft.kind,
         title: draft.title,
         body: draft.body,
         items: <({String text, bool done})>[
@@ -229,6 +255,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
           ];
     final unsupported = isUnsupportedLocalRecord(
       locked: locked,
+      kind: note.kind,
       title: locked ? '' : note.title,
       body: locked ? '' : note.body,
       items: items,

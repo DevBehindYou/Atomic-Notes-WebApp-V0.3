@@ -633,7 +633,7 @@ def _run_proof() -> dict[str, object]:
                     _require_tab(ws, "workshop agenda")
                     _key(ws, "Enter", "Enter", 13)
                     _wait_ax(ws, ("edit text note", "workshop agenda"))
-                    _key(ws, "Tab", "Tab", 9)
+                    _require_tab(ws, "body")
                     ws.send_json("Input.insertText", {"text": " UNSAVED"})
                     ws.send_json(
                         "Emulation.setDeviceMetricsOverride",

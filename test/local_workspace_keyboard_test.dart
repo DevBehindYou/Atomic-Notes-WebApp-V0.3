@@ -499,7 +499,8 @@ void main() {
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'c41-note-n-29');
 
     // Enter opens focused note; arrow keys inside editor do not move list focus;
-    // Tab from Title stays in the editor (Body) instead of jumping sideways to a card.
+    // Tab from Title stays in the editor (Add tag immediately after Title, C43)
+    // instead of jumping sideways to a card.
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'c41-editor-title');
@@ -508,14 +509,14 @@ void main() {
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'c41-editor-title');
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
-    final bodyFocus = FocusManager.instance.primaryFocus;
-    expect(bodyFocus?.debugLabel ?? '', isNot(startsWith('c41-note-')));
+    final nextFocus = FocusManager.instance.primaryFocus;
+    expect(nextFocus?.debugLabel ?? '', isNot(startsWith('c41-note-')));
     expect(
       find.ancestor(
         of: find.byWidgetPredicate(
-          (w) => w is EditableText && w.focusNode == bodyFocus,
+          (w) => w is EditableText && w.focusNode == nextFocus,
         ),
-        matching: find.widgetWithText(TextField, 'Body'),
+        matching: find.widgetWithText(TextField, 'Add tag'),
       ),
       findsOneWidget,
     );

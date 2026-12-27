@@ -304,7 +304,7 @@ def _tab_until(ws: _CdpWs, target_substring: str, max_tabs: int = 24) -> bool:
     return needle in _focused_ax_name(ws).lower()
 
 
-def _require_tab(ws: _CdpWs, target_substring: str, max_tabs: int = 24) -> None:
+def _require_tab(ws: _CdpWs, target_substring: str, max_tabs: int = 60) -> None:
     if not _tab_until(ws, target_substring, max_tabs=max_tabs):
         raise RuntimeError(
             f"Failed to Tab to {target_substring!r}; focused={_focused_ax_name(ws)!r}; ax_sample={_ax_text(ws)[:500]!r}"
@@ -572,7 +572,7 @@ def _run_proof() -> dict[str, object]:
                     _key(ws, "Enter", "Enter", 13)
                     _wait_ax(ws, ("new text note",))
                     _type_text(ws, "KB chrome note")
-                    _key(ws, "Tab", "Tab", 9)
+                    _require_tab(ws, "body")
                     _type_text(ws, "Saved by Ctrl+Enter")
                     _key(ws, "Enter", "Enter", 13, modifiers=2)  # Ctrl+Enter
                     _wait_ax(ws, ("saved in this browser.", "kb chrome note"))
@@ -648,7 +648,7 @@ def _run_proof() -> dict[str, object]:
                     # Editor opened with focus on Title; wait briefly for post-frame focus.
                     time.sleep(0.3)
                     f_before_tab = _focused_ax_name(ws)
-                    _key(ws, "Tab", "Tab", 9)
+                    _require_tab(ws, "body")
                     f_after_tab = _focused_ax_name(ws)
                     _type_text(ws, " UNSAVED")
                     _key(ws, "Escape", "Escape", 27)

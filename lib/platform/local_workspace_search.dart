@@ -1,4 +1,4 @@
-import '../database/note.dart' show NoteKind;
+import 'local_note_document.dart';
 import 'local_notes_store.dart';
 
 /// Filter category for the local workspace organization strip (C42).
@@ -22,6 +22,7 @@ final RegExp _kValidTagQuery = RegExp(
 );
 
 final RegExp _kWhitespaceRegex = RegExp(r'\s+', unicode: true);
+final RegExp _kControlCharsRegex = RegExp(r'[\r\n\u0000-\u001f]');
 
 /// Normalizes text strictly in memory for case-insensitive matching while
 /// preserving Unicode letters/diacritics and punctuation. Stored note fields
@@ -272,15 +273,20 @@ final class _ParsedQuery {
   const _ParsedQuery({
     required this.terms,
     required this.tagPrefixes,
+    required this.explicitOnlyTagPrefixes,
     required this.hasInvalidTagToken,
   });
 
   final List<String> terms;
   final List<String> tagPrefixes;
+  final List<String> explicitOnlyTagPrefixes;
   final bool hasInvalidTagToken;
 
   bool get isEmpty =>
-      terms.isEmpty && tagPrefixes.isEmpty && !hasInvalidTagToken;
+      terms.isEmpty &&
+      tagPrefixes.isEmpty &&
+      explicitOnlyTagPrefixes.isEmpty &&
+      !hasInvalidTagToken;
 }
 
 _ParsedQuery _parseQuery(String raw) {
@@ -289,20 +295,27 @@ _ParsedQuery _parseQuery(String raw) {
     return const _ParsedQuery(
       terms: <String>[],
       tagPrefixes: <String>[],
+      explicitOnlyTagPrefixes: <String>[],
       hasInvalidTagToken: false,
     );
   }
   final terms = <String>[];
   final tagPrefixes = <String>[];
+  final explicitOnlyTagPrefixes = <String>[];
   var invalidTag = false;
   for (final token in normalized.split(' ')) {
     if (token.isEmpty) continue;
     if (token.startsWith('#')) {
       final tag = token.substring(1);
-      if (_kValidTagQuery.hasMatch(tag)) {
+      if (tag.isEmpty || _kControlCharsRegex.hasMatch(tag)) {
+        invalidTag = true;
+      } else if (_kValidTagQuery.hasMatch(tag)) {
         tagPrefixes.add(tag);
       } else {
-        invalidTag = true;
+        // Emoji, combining marks (e.g. Indic/decomposed Unicode), and other
+        // legal explicit tags match explicit labels only, preserving C42 inline
+        // word boundaries and URL-fragment exclusions.
+        explicitOnlyTagPrefixes.add(tag);
       }
     } else {
       terms.add(token);
@@ -311,6 +324,7 @@ _ParsedQuery _parseQuery(String raw) {
   return _ParsedQuery(
     terms: terms,
     tagPrefixes: tagPrefixes,
+    explicitOnlyTagPrefixes: explicitOnlyTagPrefixes,
     hasInvalidTagToken: invalidTag,
   );
 }
@@ -318,13 +332,17 @@ _ParsedQuery _parseQuery(String raw) {
 final class _IndexedNoteEntry {
   const _IndexedNoteEntry({
     required this.record,
+    required this.projection,
     required this.normalizedText,
-    required this.hashtags,
+    required this.inlineTags,
+    required this.explicitTags,
   });
 
   final LocalNoteRecord record;
+  final LocalNoteProjection projection;
   final String normalizedText;
-  final Set<String> hashtags;
+  final Set<String> inlineTags;
+  final Set<String> explicitTags;
 }
 
 /// Result produced by [LocalWorkspaceSearchIndex.evaluate].
@@ -373,16 +391,20 @@ final class LocalWorkspaceSearchIndex {
     required this.snapshotRevision,
     required List<LocalNoteRecord> unfilteredVisible,
     required List<_IndexedNoteEntry> eligibleEntries,
+    required Map<String, LocalNoteProjection> projections,
   })  : _unfilteredVisible =
             List<LocalNoteRecord>.unmodifiable(unfilteredVisible),
         _eligibleEntries =
-            List<_IndexedNoteEntry>.unmodifiable(eligibleEntries);
+            List<_IndexedNoteEntry>.unmodifiable(eligibleEntries),
+        _projections =
+            Map<String, LocalNoteProjection>.unmodifiable(projections);
 
   factory LocalWorkspaceSearchIndex.empty({int snapshotRevision = 0}) =>
       LocalWorkspaceSearchIndex._(
         snapshotRevision: snapshotRevision,
         unfilteredVisible: const <LocalNoteRecord>[],
         eligibleEntries: const <_IndexedNoteEntry>[],
+        projections: const <String, LocalNoteProjection>{},
       );
 
   factory LocalWorkspaceSearchIndex.fromSnapshot(
@@ -392,19 +414,32 @@ final class LocalWorkspaceSearchIndex {
     final visible = List<LocalNoteRecord>.of(snapshot.visibleNotes)
       ..sort(compareLocalNotes);
     final eligible = <_IndexedNoteEntry>[];
+    final projections = <String, LocalNoteProjection>{};
     for (final record in visible) {
       // Never index deleted, locked, or unsupported records.
       if (!record.isEditable) continue;
+      final projection = LocalNoteProjection.fromRecord(record);
+      if (projection.isReadOnly) continue;
+      projections[record.id] = projection;
       final fields = <String>[
         record.title,
-        record.body,
-        for (final item in record.items) item.text,
+        ...projection.searchableLines,
+      ];
+      final derivedTags = extractInlineHashtags(fields);
+      final explicitTags = <String>{
+        for (final tag in projection.tags) normalizeLocalSearchText(tag),
+      };
+      final textFields = <String>[
+        ...fields,
+        ...projection.tags,
       ];
       eligible.add(
         _IndexedNoteEntry(
           record: record,
-          normalizedText: normalizeLocalSearchText(fields.join(' ')),
-          hashtags: extractInlineHashtags(fields),
+          projection: projection,
+          normalizedText: normalizeLocalSearchText(textFields.join(' ')),
+          inlineTags: derivedTags,
+          explicitTags: Set<String>.unmodifiable(explicitTags),
         ),
       );
     }
@@ -412,12 +447,19 @@ final class LocalWorkspaceSearchIndex {
       snapshotRevision: snapshotRevision,
       unfilteredVisible: visible,
       eligibleEntries: eligible,
+      projections: projections,
     );
   }
 
   final int snapshotRevision;
   final List<LocalNoteRecord> _unfilteredVisible;
   final List<_IndexedNoteEntry> _eligibleEntries;
+  final Map<String, LocalNoteProjection> _projections;
+
+  /// Returns the cached display projection for an editable record (never
+  /// retains image payloads or raw rich JSON).
+  LocalNoteProjection? projectionFor(LocalNoteRecord record) =>
+      _projections[record.id];
 
   /// Canonical ordering: pinned-first, updatedAt newest-first, ID ascending.
   static int compareLocalNotes(LocalNoteRecord a, LocalNoteRecord b) {
@@ -451,12 +493,11 @@ final class LocalWorkspaceSearchIndex {
     final matches = <LocalNoteRecord>[];
     for (final entry in _eligibleEntries) {
       final record = entry.record;
-      if (query.filter == LocalNoteFilter.notes &&
-          record.kind != NoteKind.text) {
+      final proj = entry.projection;
+      if (query.filter == LocalNoteFilter.notes && !proj.matchesNotesFilter) {
         continue;
       }
-      if (query.filter == LocalNoteFilter.todos &&
-          record.kind != NoteKind.todo) {
+      if (query.filter == LocalNoteFilter.todos && !proj.matchesTodosFilter) {
         continue;
       }
       if (query.pinnedOnly && !record.pinned) continue;
@@ -465,9 +506,18 @@ final class LocalWorkspaceSearchIndex {
       if (!parsed.isEmpty) {
         var tagOk = true;
         for (final prefix in parsed.tagPrefixes) {
-          if (!entry.hashtags.any((tag) => tag.startsWith(prefix))) {
+          if (!entry.inlineTags.any((tag) => tag.startsWith(prefix)) &&
+              !entry.explicitTags.any((tag) => tag.startsWith(prefix))) {
             tagOk = false;
             break;
+          }
+        }
+        if (tagOk) {
+          for (final prefix in parsed.explicitOnlyTagPrefixes) {
+            if (!entry.explicitTags.any((tag) => tag.startsWith(prefix))) {
+              tagOk = false;
+              break;
+            }
           }
         }
         if (!tagOk) continue;

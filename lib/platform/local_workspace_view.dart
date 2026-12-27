@@ -1,25 +1,34 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../database/note.dart' show NoteKind, newId;
 import '../theme/app_tokens.dart';
 import '../theme/app_theme.dart';
 import '../theme/editorial.dart';
+import 'local_note_document.dart';
+import 'local_note_image_viewer.dart';
+import 'local_note_media.dart';
+import 'local_note_rich_controller.dart';
 import 'local_notes_store.dart';
 import 'local_notes_store_client.dart';
 import 'local_workspace_commands.dart';
 import 'local_workspace_search.dart';
 
-/// Root widget for the explicit opt-in offline browser workspace (C40/C41).
+/// Root widget for the explicit opt-in offline browser workspace (C40–C43).
 ///
 /// Strictly device-local: zero auth, zero gateway/sync calls, zero vault unlock
 /// UI, and zero backup activation. Reuses Technical Editorial tokens.
 class LocalWorkspaceApp extends StatelessWidget {
   const LocalWorkspaceApp({
     this.storeFactory,
+    this.imageAdapter,
     super.key,
   });
 
   final Future<LocalNotesStore> Function()? storeFactory;
+  final LocalEditorImageAdapter? imageAdapter;
 
   @override
   Widget build(BuildContext context) {
@@ -66,7 +75,10 @@ class LocalWorkspaceApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'Atomic Notes — Local Workspace',
       theme: focusTheme,
-      home: LocalWorkspaceScreen(storeFactory: storeFactory),
+      home: LocalWorkspaceScreen(
+        storeFactory: storeFactory,
+        imageAdapter: imageAdapter,
+      ),
     );
   }
 }
@@ -96,10 +108,12 @@ class _EditorSession {
 class LocalWorkspaceScreen extends StatefulWidget {
   const LocalWorkspaceScreen({
     this.storeFactory,
+    this.imageAdapter,
     super.key,
   });
 
   final Future<LocalNotesStore> Function()? storeFactory;
+  final LocalEditorImageAdapter? imageAdapter;
 
   @override
   State<LocalWorkspaceScreen> createState() => _LocalWorkspaceScreenState();
@@ -119,6 +133,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   String? _statusMessage;
   String? _errorMessage;
   bool _busy = false;
+  bool _mediaBusy = false;
   bool _disposed = false;
   bool _dialogOpen = false;
   int _generation = 0;
@@ -573,7 +588,9 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   }
 
   Future<void> _openCreate(NoteKind kind) async {
-    if (_busy || _dialogOpen || _phase != _LoadPhase.ready) return;
+    if (_busy || _mediaBusy || _dialogOpen || _phase != _LoadPhase.ready) {
+      return;
+    }
     if (!await _confirmDiscardIfDirty() || !mounted) return;
     _returnNoteId = null;
     _returnKind = kind;
@@ -586,7 +603,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   }
 
   Future<void> _openEdit(LocalNoteRecord record) async {
-    if (_busy || _dialogOpen || !record.isEditable) return;
+    if (_busy || _mediaBusy || _dialogOpen || !record.isEditable) return;
     if (_activeEditor?.original?.id == record.id &&
         _activeEditor?.original?.contentSig == record.contentSig) {
       _activeEditor?.editorKey.currentState?.focusTitle();
@@ -613,6 +630,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     if (!mounted) return;
     final restoreNoteId = _returnNoteId;
     final restoreKind = _returnKind;
+    _mediaBusy = false;
     _editorDirty.value = false;
     setState(() {
       _activeEditor = null;
@@ -653,6 +671,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                 items: draft.items,
                 pinned: draft.pinned,
                 important: draft.important,
+                convertedFromTodo: draft.convertedFromTodo,
               )
             : draft;
         updated = await store.createNote(targetDraft);
@@ -1473,10 +1492,14 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
 
     final displayTitle =
         record.title.trim().isEmpty ? 'Untitled' : record.title.trim();
-    final kindLabel = record.kind == NoteKind.todo ? 'Checklist' : 'Text';
-    final subtitle = record.kind == NoteKind.todo
-        ? '${record.doneCount}/${record.items.length} done'
-        : record.preview;
+    final projection = _searchIndex.projectionFor(record);
+    final kindLabel = projection?.cardTypeLabel ??
+        (record.kind == NoteKind.todo ? 'Checklist' : 'Text');
+    final imageCount = projection?.imageCount ?? 0;
+    final subtitle = projection?.preview ??
+        (record.kind == NoteKind.todo
+            ? '${record.doneCount}/${record.items.length} done'
+            : record.preview);
     final focusNode = _noteFocusNodes.putIfAbsent(
       record.id,
       () => FocusNode(debugLabel: 'c41-note-${record.id}'),
@@ -1486,6 +1509,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       record: record,
       displayTitle: displayTitle,
       kindLabel: kindLabel,
+      imageCount: imageCount,
       subtitle: subtitle,
       selected: selected,
       focusNode: focusNode,
@@ -1498,6 +1522,14 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       key: session.editorKey,
       session: session,
       busy: _busy,
+      isDialogOpen: () => _dialogOpen,
+      setDialogOpen: (open) => _dialogOpen = open,
+      onMediaBusyChanged: (busy) {
+        if (!_disposed && mounted && _mediaBusy != busy) {
+          setState(() => _mediaBusy = busy);
+        }
+      },
+      imageAdapter: widget.imageAdapter,
       dirtyNotifier: _editorDirty,
       describeFailure: _describeFailure,
       onSave: (draft, {required bool saveAsCopy}) =>
@@ -1535,6 +1567,7 @@ class _LocalNoteCard extends StatefulWidget {
     required this.record,
     required this.displayTitle,
     required this.kindLabel,
+    required this.imageCount,
     required this.subtitle,
     required this.selected,
     required this.focusNode,
@@ -1544,6 +1577,7 @@ class _LocalNoteCard extends StatefulWidget {
   final LocalNoteRecord record;
   final String displayTitle;
   final String kindLabel;
+  final int imageCount;
   final String subtitle;
   final bool selected;
   final FocusNode focusNode;
@@ -1620,6 +1654,12 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
                   ),
                   if (widget.record.pinned) const DataChip('Pinned'),
                   if (widget.record.important) const DataChip('Important'),
+                  if (widget.imageCount > 0)
+                    DataChip(
+                      widget.imageCount == 1
+                          ? '1 img'
+                          : '${widget.imageCount} imgs',
+                    ),
                 ],
               ),
               const SizedBox(height: AppSpace.xs + 2),
@@ -1646,31 +1686,70 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
   }
 }
 
-class _EditableTodoItem {
-  _EditableTodoItem({required String text, required this.done})
-      : lastText = text,
-        controller = TextEditingController(text: text);
+class _EditorBlock {
+  _EditorBlock.text({
+    required String text,
+    List<LocalStyleRun> styles = const <LocalStyleRun>[],
+    required this.isChecklist,
+    this.done = false,
+  })  : imageBase64 = null,
+        lastText = text,
+        lastStyles = styles,
+        controller = LocalRichNoteController(text: text, styles: styles),
+        focusNode = FocusNode(debugLabel: 'c43-block-text'),
+        viewButtonFocus = null;
 
-  final TextEditingController controller;
-  String lastText;
+  _EditorBlock.image({required String base64})
+      : imageBase64 = base64,
+        isChecklist = false,
+        done = false,
+        lastText = '',
+        lastStyles = const <LocalStyleRun>[],
+        controller = null,
+        focusNode = null,
+        viewButtonFocus = FocusNode(debugLabel: 'c43-block-image-view');
+
+  final String? imageBase64;
+  bool isChecklist;
   bool done;
+  String lastText;
+  List<LocalStyleRun> lastStyles;
+  final LocalRichNoteController? controller;
+  final FocusNode? focusNode;
+  final FocusNode? viewButtonFocus;
+
+  bool get isImage => imageBase64 != null;
+
+  void dispose() {
+    controller?.dispose();
+    focusNode?.dispose();
+    viewButtonFocus?.dispose();
+  }
 }
 
 class _LocalNoteEditor extends StatefulWidget {
   const _LocalNoteEditor({
     required this.session,
     required this.busy,
+    required this.isDialogOpen,
+    required this.setDialogOpen,
+    required this.onMediaBusyChanged,
     required this.dirtyNotifier,
     required this.describeFailure,
     required this.onSave,
     required this.onDelete,
     required this.onCancel,
     required this.onReloadNewer,
+    this.imageAdapter,
     super.key,
   });
 
   final _EditorSession session;
   final bool busy;
+  final bool Function() isDialogOpen;
+  final ValueChanged<bool> setDialogOpen;
+  final ValueChanged<bool> onMediaBusyChanged;
+  final LocalEditorImageAdapter? imageAdapter;
   final ValueNotifier<bool> dirtyNotifier;
   final String Function(LocalStoreFailure) describeFailure;
   final Future<LocalNotesSnapshot?> Function(
@@ -1688,21 +1767,47 @@ class _LocalNoteEditor extends StatefulWidget {
 class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   late final TextEditingController _title =
       TextEditingController(text: widget.session.original?.title ?? '');
-  late final TextEditingController _body =
-      TextEditingController(text: widget.session.original?.body ?? '');
-  late final List<_EditableTodoItem> _items = <_EditableTodoItem>[
-    for (final item
-        in widget.session.original?.items ?? const <LocalTodoItem>[])
-      _EditableTodoItem(text: item.text, done: item.done),
-  ];
+  final TextEditingController _tagInput = TextEditingController();
+  late final LocalNoteDocument _doc = widget.session.original == null
+      ? LocalNoteDocument.empty(
+          initialKind: widget.session.kind,
+          graphemeCounter: countLocalGraphemes,
+        )
+      : LocalNoteDocument.fromRecord(
+          widget.session.original!,
+          graphemeCounter: countLocalGraphemes,
+        );
+  late final LocalNoteWordLimit _wordLimit = LocalNoteWordLimit(
+    originalWords: widget.session.original == null
+        ? 0
+        : LocalNoteWordLimit.count(
+            title: widget.session.original!.title,
+            lines: _doc.lines,
+          ),
+  );
+  late final List<_EditorBlock> _blocks = <_EditorBlock>[];
+  final Map<String, Uint8List> _imageBytesCache = <String, Uint8List>{};
+  late final LocalEditorImageAdapter _imageAdapter =
+      widget.imageAdapter ?? createLocalEditorImageAdapter();
+  void Function()? _disposePasteListener;
+
   late bool _pinned = widget.session.original?.pinned ?? false;
   late bool _important = widget.session.original?.important ?? false;
   late String _lastTitle = _title.text;
-  late String _lastBody = _body.text;
+  String _lastTagInput = '';
+  int _activeBlockIndex = -1;
+  int _wordCount = 0;
+  int _mediaGen = 0;
   bool _saving = false;
+  bool _mediaBusy = false;
   String? _error;
+  String? _tagError;
+  String? _mediaStatus;
   bool _isConflict = false;
+
+  final FocusNode _editorScopeFocus = FocusNode(debugLabel: 'c43-editor-scope');
   final FocusNode _titleFocus = FocusNode(debugLabel: 'c41-editor-title');
+  final FocusNode _tagInputFocus = FocusNode(debugLabel: 'c43-editor-tag');
   final FocusNode _deleteButtonFocus =
       FocusNode(debugLabel: 'c41-editor-delete');
   final FocusNode _saveButtonFocus = FocusNode(debugLabel: 'c41-editor-save');
@@ -1710,15 +1815,25 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       FocusNode(debugLabel: 'c41-editor-reload-newer');
   final FocusNode _saveAsCopyFocus =
       FocusNode(debugLabel: 'c41-editor-save-copy');
+  final FocusNode _addImageButtonFocus =
+      FocusNode(debugLabel: 'c43-editor-add-image');
 
   @override
   void initState() {
     super.initState();
-    _title.addListener(_onTitleChanged);
-    _body.addListener(_onBodyChanged);
-    for (final item in _items) {
-      item.controller.addListener(() => _onItemTextChanged(item));
+    for (final line in _doc.lines) {
+      _blocks.add(_createBlockFromLine(line));
     }
+    _wordCount = LocalNoteWordLimit.count(
+      title: _title.text,
+      lines: _doc.lines,
+    );
+    _title.addListener(_onTitleChanged);
+    _tagInput.addListener(_onTagInputChanged);
+    _disposePasteListener = _imageAdapter.listenForImagePaste(
+      _onImagePasted,
+      canHandlePaste: _canHandleImagePaste,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || widget.busy) return;
       switch (widget.session.initialFocus) {
@@ -1730,39 +1845,125 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     });
   }
 
+  _EditorBlock _createBlockFromLine(LocalNoteLine line) {
+    if (line.isImage) {
+      final b64 = line.imageBase64!;
+      _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
+      return _EditorBlock.image(base64: b64);
+    }
+    final block = _EditorBlock.text(
+      text: line.text,
+      styles: line.styles,
+      isChecklist: line.isChecklist,
+      done: line.done,
+    );
+    _attachBlockListeners(block);
+    return block;
+  }
+
+  void _attachBlockListeners(_EditorBlock block) {
+    final controller = block.controller!;
+    final focusNode = block.focusNode!;
+    controller.addListener(() => _onBlockControllerChanged(block));
+    focusNode.addListener(() {
+      if (focusNode.hasFocus && mounted) {
+        final idx = _blocks.indexOf(block);
+        if (idx >= 0 && _activeBlockIndex != idx) {
+          setState(() => _activeBlockIndex = idx);
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _mediaGen++;
+    _disposePasteListener?.call();
+    _disposePasteListener = null;
     _title.removeListener(_onTitleChanged);
-    _body.removeListener(_onBodyChanged);
+    _tagInput.removeListener(_onTagInputChanged);
     _title.dispose();
-    _body.dispose();
-    for (final item in _items) {
-      item.controller.dispose();
+    _tagInput.dispose();
+    for (final block in _blocks) {
+      block.dispose();
     }
+    _blocks.clear();
+    _imageBytesCache.clear();
+    _editorScopeFocus.dispose();
     _titleFocus.dispose();
+    _tagInputFocus.dispose();
     _deleteButtonFocus.dispose();
     _saveButtonFocus.dispose();
     _reloadNewerFocus.dispose();
     _saveAsCopyFocus.dispose();
+    _addImageButtonFocus.dispose();
     super.dispose();
+  }
+
+  void _recomputeWordCount() {
+    final count = LocalNoteWordLimit.count(
+      title: _title.text,
+      lines: _doc.lines,
+    );
+    if (count != _wordCount && mounted) {
+      setState(() => _wordCount = count);
+    } else {
+      _wordCount = count;
+    }
   }
 
   void _onTitleChanged() {
     if (_title.text == _lastTitle) return;
     _lastTitle = _title.text;
     _markDirty();
+    _recomputeWordCount();
   }
 
-  void _onBodyChanged() {
-    if (_body.text == _lastBody) return;
-    _lastBody = _body.text;
-    _markDirty();
+  void _onTagInputChanged() {
+    if (_tagInput.text == _lastTagInput) return;
+    _lastTagInput = _tagInput.text;
+    if (_tagInput.text.isNotEmpty) {
+      _markDirty();
+    }
+    if (_tagError != null && mounted) {
+      setState(() => _tagError = null);
+    }
   }
 
-  void _onItemTextChanged(_EditableTodoItem item) {
-    if (item.controller.text == item.lastText) return;
-    item.lastText = item.controller.text;
+  void _onBlockControllerChanged(_EditorBlock block) {
+    final idx = _blocks.indexOf(block);
+    if (idx < 0 || block.isImage) return;
+    final controller = block.controller!;
+    final nextText = controller.text;
+    final nextStyles = controller.styles;
+    final textChanged = nextText != block.lastText;
+    final stylesChanged = !_sameStyleList(nextStyles, block.lastStyles);
+    if (!textChanged && !stylesChanged) {
+      // Selection-only change: repaint formatting toggle states if active.
+      if (_activeBlockIndex == idx && mounted) {
+        setState(() {});
+      }
+      return;
+    }
+    block.lastText = nextText;
+    block.lastStyles = nextStyles;
+    if (textChanged) {
+      _doc.replaceText(idx, nextText);
+      _recomputeWordCount();
+    }
+    _doc.replaceStyles(idx, nextStyles);
     _markDirty();
+    if (_activeBlockIndex == idx && mounted) {
+      setState(() {});
+    }
+  }
+
+  bool _sameStyleList(List<LocalStyleRun> a, List<LocalStyleRun> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   void focusTitle() {
@@ -1797,14 +1998,14 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
 
   Iterable<TextEditingController> _allControllers() sync* {
     yield _title;
-    yield _body;
-    for (final item in _items) {
-      yield item.controller;
+    yield _tagInput;
+    for (final block in _blocks) {
+      if (block.controller != null) yield block.controller!;
     }
   }
 
   void _submitFromShortcut() {
-    if (_saving || widget.busy) return;
+    if (_saving || _mediaBusy || widget.busy) return;
     if (hasActiveTextComposition(_allControllers())) return;
     _submit();
   }
@@ -1815,34 +2016,89 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     }
   }
 
-  LocalNoteDraft _buildDraft() => LocalNoteDraft(
-        id: widget.session.draftId,
-        kind: widget.session.kind,
-        title: _title.text,
-        body: _body.text,
-        items: <LocalTodoItem>[
-          for (final item in _items)
-            LocalTodoItem(text: item.controller.text, done: item.done),
-        ],
-        pinned: _pinned,
-        important: _important,
-      );
+  void _setMediaBusy(bool busy) {
+    _mediaBusy = busy;
+    widget.onMediaBusyChanged(busy);
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _syncAllBlocksToDoc() {
+    for (var i = 0; i < _blocks.length; i++) {
+      final block = _blocks[i];
+      if (block.isImage) continue;
+      final controller = block.controller!;
+      _doc.replaceText(i, controller.text);
+      _doc.replaceStyles(i, controller.styles);
+      if (block.isChecklist) {
+        _doc.setDone(i, block.done);
+      }
+    }
+  }
+
+  LocalNoteDraft _buildDraft() {
+    _syncAllBlocksToDoc();
+    return _doc.toDraft(
+      id: widget.session.draftId,
+      title: _title.text,
+      pinned: _pinned,
+      important: _important,
+    );
+  }
 
   Future<void> _submit({bool saveAsCopy = false}) async {
-    if (_saving || widget.busy) return;
+    if (_saving || _mediaBusy || widget.busy) return;
+    final pendingTag = _tagInput.text;
+    if (pendingTag.trim().isNotEmpty) {
+      try {
+        _doc.addTag(pendingTag);
+        _lastTagInput = '';
+        _tagInput.clear();
+        _tagError = null;
+      } on FormatException catch (error) {
+        setState(() {
+          _tagError = error.message;
+          _error =
+              'Fix or clear the pending tag before saving. Your draft is still here.';
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _tagInputFocus.canRequestFocus) {
+            _tagInputFocus.requestFocus();
+          }
+        });
+        return;
+      }
+    } else if (pendingTag.isNotEmpty) {
+      _lastTagInput = '';
+      _tagInput.clear();
+    }
+    final draft = _buildDraft();
+    final violation = LocalNoteContentBudget.validateDraft(
+      draft,
+      wordLimit: _wordLimit,
+      graphemeCounter: countLocalGraphemes,
+    );
+    if (violation != null) {
+      setState(() {
+        _error = violation.message;
+        _isConflict = false;
+      });
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
       _isConflict = false;
     });
     try {
-      await widget.onSave(_buildDraft(), saveAsCopy: saveAsCopy);
+      await widget.onSave(draft, saveAsCopy: saveAsCopy);
     } on LocalStoreException catch (error) {
       if (!mounted) return;
       final isConflict = error.code == LocalStoreFailure.conflict ||
           error.code == LocalStoreFailure.deletedOrMissing;
       setState(() {
-        _error = widget.describeFailure(error.code);
+        _error = error.detail ?? widget.describeFailure(error.code);
         _isConflict = isConflict;
       });
       if (isConflict) {
@@ -1869,330 +2125,1135 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     }
   }
 
-  void _addItem() {
-    if (_items.length >= kLocalMaxChecklistItems) return;
-    final item = _EditableTodoItem(text: '', done: false);
-    item.controller.addListener(() => _onItemTextChanged(item));
-    setState(() => _items.add(item));
+  void _addTag() {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    final raw = _tagInput.text;
+    try {
+      _doc.addTag(raw);
+      _lastTagInput = '';
+      _tagInput.clear();
+      setState(() => _tagError = null);
+      _markDirty();
+    } on FormatException catch (error) {
+      setState(() => _tagError = error.message);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _tagInputFocus.canRequestFocus) {
+        _tagInputFocus.requestFocus();
+      }
+    });
+  }
+
+  void _removeTag(String tag) {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    _doc.removeTag(tag);
+    setState(() => _tagError = null);
     _markDirty();
   }
 
-  void _moveItem(int index, int delta) {
+  int _resolveInsertIndex() {
+    if (_blocks.isEmpty) return -1;
+    if (_activeBlockIndex >= 0 && _activeBlockIndex < _blocks.length) {
+      return _activeBlockIndex;
+    }
+    return _blocks.length - 1;
+  }
+
+  _EditorBlock? _activeTextBlock() {
+    if (_activeBlockIndex >= 0 &&
+        _activeBlockIndex < _blocks.length &&
+        !_blocks[_activeBlockIndex].isImage) {
+      return _blocks[_activeBlockIndex];
+    }
+    for (final block in _blocks) {
+      if (!block.isImage) return block;
+    }
+    return null;
+  }
+
+  void _toggleStyle(int flag) {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    final block = _activeTextBlock();
+    if (block == null) return;
+    final idx = _blocks.indexOf(block);
+    final controller = block.controller!;
+    controller.toggleStyle(flag);
+    final nextStyles = controller.styles;
+    block.lastStyles = nextStyles;
+    _doc.replaceStyles(idx, nextStyles);
+    _markDirty();
+    setState(() => _activeBlockIndex = idx);
+  }
+
+  void _addTextBlock() {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    final after = _resolveInsertIndex();
+    final insertedAt = _doc.insertTextAfter(after);
+    final block = _createBlockFromLine(_doc.lines[insertedAt]);
+    setState(() {
+      _blocks.insert(insertedAt, block);
+      _activeBlockIndex = insertedAt;
+    });
+    _markDirty();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) block.focusNode?.requestFocus();
+    });
+  }
+
+  void _addChecklistBlock() {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    final checklistCount = _blocks.where((b) => b.isChecklist).length;
+    if (widget.session.original?.kind == NoteKind.todo &&
+        checklistCount >= kLocalMaxChecklistItems &&
+        !_doc.wasRich &&
+        _doc.tags.isEmpty &&
+        _doc.imageCount == 0 &&
+        _doc.lines.every((l) => l.isChecklist)) {
+      setState(() {
+        _error = 'Keep checklists within $kLocalMaxChecklistItems items.';
+      });
+      return;
+    }
+    final after = _resolveInsertIndex();
+    final insertedAt = _doc.insertChecklistAfter(after);
+    final block = _createBlockFromLine(_doc.lines[insertedAt]);
+    setState(() {
+      _blocks.insert(insertedAt, block);
+      _activeBlockIndex = insertedAt;
+    });
+    _markDirty();
+    _recomputeWordCount();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) block.focusNode?.requestFocus();
+    });
+  }
+
+  void _toggleBlockChecklist(int index) {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    if (index < 0 || index >= _blocks.length || _blocks[index].isImage) return;
+    _syncAllBlocksToDoc();
+    _doc.toggleLineChecklist(index);
+    final updated = _doc.lines[index];
+    setState(() {
+      _blocks[index].isChecklist = updated.isChecklist;
+      _blocks[index].done = updated.done;
+      _activeBlockIndex = index;
+    });
+    _markDirty();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _blocks[index].focusNode?.requestFocus();
+    });
+  }
+
+  void _splitBlockAtCursor(int index) {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    final block = _blocks[index];
+    if (block.isImage) return;
+    final controller = block.controller!;
+    final caret = controller.selection.isValid
+        ? controller.selection.extentOffset
+        : controller.text.length;
+    _syncAllBlocksToDoc();
+    final newIdx = _doc.splitLineAt(index, caret);
+    final head = _doc.lines[index];
+    final tail = _doc.lines[newIdx];
+    block.lastText = head.text;
+    block.lastStyles = head.styles;
+    controller.replaceContent(
+      text: head.text,
+      styles: head.styles,
+      selection: TextSelection.collapsed(offset: head.text.length),
+    );
+    final tailBlock = _createBlockFromLine(tail);
+    setState(() {
+      _blocks.insert(newIdx, tailBlock);
+      _activeBlockIndex = newIdx;
+    });
+    _markDirty();
+    _recomputeWordCount();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) tailBlock.focusNode?.requestFocus();
+    });
+  }
+
+  void _moveBlock(int index, int delta) {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
     final target = index + delta;
-    if (target < 0 || target >= _items.length) return;
+    if (target < 0 || target >= _blocks.length) return;
+    _syncAllBlocksToDoc();
+    _doc.moveLine(index, target);
     setState(() {
-      final item = _items.removeAt(index);
-      _items.insert(target, item);
+      final block = _blocks.removeAt(index);
+      _blocks.insert(target, block);
+      _activeBlockIndex = target;
     });
     _markDirty();
   }
 
-  void _removeItem(int index) {
+  void _removeBlock(int index) {
+    if (_saving || widget.busy || _doc.isReadOnly) return;
+    if (index < 0 || index >= _blocks.length) return;
+    if (_blocks[index].isImage) {
+      _confirmAndRemoveImage(index);
+      return;
+    }
+    _doc.removeAt(index);
     setState(() {
-      final removed = _items.removeAt(index);
-      removed.controller.dispose();
+      final removed = _blocks.removeAt(index);
+      removed.dispose();
+      if (_activeBlockIndex >= _blocks.length) {
+        _activeBlockIndex = _blocks.length - 1;
+      }
+    });
+    _markDirty();
+    _recomputeWordCount();
+  }
+
+  int _remainingNewImageBudget() {
+    final remainingAggregate = kLocalMaxAggregateImageBytes - _doc.imageBytes;
+    if (remainingAggregate <= 0) return 0;
+    return remainingAggregate < kLocalMaxNewImageBytes
+        ? remainingAggregate
+        : kLocalMaxNewImageBytes;
+  }
+
+  Future<void> _pickImage() async {
+    if (_saving || widget.busy || _mediaBusy || _doc.isReadOnly) return;
+    if (_doc.imageCount >= kLocalMaxImagesPerNote) {
+      setState(() => _error = kLocalImageLimitMessage);
+      return;
+    }
+    final remaining = _remainingNewImageBudget();
+    if (remaining <= 0) {
+      setState(() => _error = kLocalImageBytesMessage);
+      return;
+    }
+    final gen = ++_mediaGen;
+    final draftId = widget.session.draftId;
+    _setMediaBusy(true);
+    setState(() {
+      _error = null;
+      _mediaStatus = 'Processing image...';
+    });
+    try {
+      final selection =
+          await _imageAdapter.pickAndCompressImage(maxBytes: remaining);
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      if (selection == null) {
+        setState(() => _mediaStatus = null);
+        return;
+      }
+      _insertCompressedImage(selection);
+    } on LocalMediaException catch (error) {
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      setState(() {
+        _mediaStatus = null;
+        _error = error.message;
+      });
+    } on FormatException catch (error) {
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      setState(() {
+        _mediaStatus = null;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      setState(() {
+        _mediaStatus = null;
+        _error =
+            'The image could not be added. Choose a JPEG, PNG, WebP or GIF image and try again.';
+      });
+    } finally {
+      if (mounted && gen == _mediaGen) {
+        _setMediaBusy(false);
+      }
+    }
+  }
+
+  bool _canHandleImagePaste() =>
+      mounted &&
+      !widget.isDialogOpen() &&
+      !_saving &&
+      !widget.busy &&
+      !_mediaBusy &&
+      !_doc.isReadOnly &&
+      _editorScopeFocus.hasFocus &&
+      !_tagInputFocus.hasFocus;
+
+  Future<void> _onImagePasted(
+    Future<Uint8List> Function() readBytes,
+  ) async {
+    if (!_canHandleImagePaste()) {
+      return;
+    }
+    if (_doc.imageCount >= kLocalMaxImagesPerNote) {
+      setState(() => _error = kLocalImageLimitMessage);
+      return;
+    }
+    final remaining = _remainingNewImageBudget();
+    if (remaining <= 0) {
+      setState(() => _error = kLocalImageBytesMessage);
+      return;
+    }
+    final gen = ++_mediaGen;
+    final draftId = widget.session.draftId;
+    _setMediaBusy(true);
+    setState(() {
+      _error = null;
+      _mediaStatus = 'Processing pasted image...';
+    });
+    try {
+      final raw = await readBytes();
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      final selection =
+          await _imageAdapter.compressImageBytes(raw, maxBytes: remaining);
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      _insertCompressedImage(selection);
+    } on LocalMediaException catch (error) {
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      setState(() {
+        _mediaStatus = null;
+        _error = error.message;
+      });
+    } on FormatException catch (error) {
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      setState(() {
+        _mediaStatus = null;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted || gen != _mediaGen || draftId != widget.session.draftId) {
+        return;
+      }
+      setState(() {
+        _mediaStatus = null;
+        _error =
+            'The pasted image could not be added. Choose a JPEG, PNG, WebP or GIF image and try again.';
+      });
+    } finally {
+      if (mounted && gen == _mediaGen) {
+        _setMediaBusy(false);
+      }
+    }
+  }
+
+  void _insertCompressedImage(LocalImageSelection selection) {
+    final after = _resolveInsertIndex();
+    final insertedAt = _doc.insertImageAfter(after, selection.base64Jpeg);
+    final block = _createBlockFromLine(_doc.lines[insertedAt]);
+    final kb = (selection.rawByteLength / 1000).toStringAsFixed(1);
+    setState(() {
+      _blocks.insert(insertedAt, block);
+      _activeBlockIndex = insertedAt;
+      _mediaStatus = 'Image added ($kb KB).';
+      _error = null;
     });
     _markDirty();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final disabled = _saving || widget.busy;
-    final isTodo = widget.session.kind == NoteKind.todo;
+  Future<void> _openImageViewer(int blockIndex) async {
+    if (!mounted || widget.isDialogOpen()) return;
+    if (blockIndex < 0 || blockIndex >= _blocks.length) return;
+    final block = _blocks[blockIndex];
+    final b64 = block.imageBase64;
+    if (b64 == null) return;
+    final bytes = _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
+    final imageBlocks = <int>[
+      for (var i = 0; i < _blocks.length; i++)
+        if (_blocks[i].isImage) i,
+    ];
+    final imagePosition = imageBlocks.indexOf(blockIndex) + 1;
+    var removeRequested = false;
+    widget.setDialogOpen(true);
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black87,
+        builder: (dialogContext) => LocalNoteImageViewer(
+          bytes: bytes,
+          imageIndex: imagePosition > 0 ? imagePosition : null,
+          imageCount: imageBlocks.length,
+          onRemove:
+              _saving || widget.busy ? null : () => removeRequested = true,
+        ),
+      );
+    } finally {
+      widget.setDialogOpen(false);
+    }
+    if (!mounted) return;
+    if (removeRequested) {
+      await _confirmAndRemoveImage(blockIndex);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          blockIndex < _blocks.length &&
+          _blocks[blockIndex].viewButtonFocus?.context != null) {
+        _blocks[blockIndex].viewButtonFocus!.requestFocus();
+      }
+    });
+  }
+
+  Future<void> _confirmAndRemoveImage(int blockIndex) async {
+    if (!mounted || widget.isDialogOpen() || _saving || widget.busy) return;
+    if (blockIndex < 0 ||
+        blockIndex >= _blocks.length ||
+        !_blocks[blockIndex].isImage) {
+      return;
+    }
+    widget.setDialogOpen(true);
+    bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Remove image?'),
+          content: const Text(
+            'This removes the image from your draft. Save to keep the change in this browser.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.error,
+                foregroundColor: AppColors.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      widget.setDialogOpen(false);
+    }
+    if (!mounted) return;
+    if (confirmed != true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            blockIndex < _blocks.length &&
+            _blocks[blockIndex].viewButtonFocus?.context != null) {
+          _blocks[blockIndex].viewButtonFocus!.requestFocus();
+        }
+      });
+      return;
+    }
+    final removedB64 = _blocks[blockIndex].imageBase64;
+    _doc.removeAt(blockIndex);
+    setState(() {
+      final removed = _blocks.removeAt(blockIndex);
+      removed.dispose();
+      if (removedB64 != null &&
+          !_blocks.any((b) => b.imageBase64 == removedB64)) {
+        _imageBytesCache.remove(removedB64);
+      }
+      if (_activeBlockIndex >= _blocks.length) {
+        _activeBlockIndex = _blocks.length - 1;
+      }
+      _mediaStatus = 'Image removed from draft.';
+      _error = null;
+    });
+    _markDirty();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _addImageButtonFocus.context != null) {
+        _addImageButtonFocus.requestFocus();
+      }
+    });
+  }
+
+  Widget _buildFormatButton({
+    required String label,
+    required IconData icon,
+    required int flag,
+    required bool enabled,
+    required bool active,
+  }) {
+    return Tooltip(
+      message: label,
+      child: IconButton(
+        onPressed: enabled ? () => _toggleStyle(flag) : null,
+        isSelected: active,
+        visualDensity: VisualDensity.compact,
+        style: IconButton.styleFrom(
+          minimumSize: const Size(38, 38),
+          backgroundColor:
+              active ? AppColors.signal.withValues(alpha: 0.14) : null,
+          foregroundColor: active ? AppColors.signal : AppColors.ink,
+          shape: const RoundedRectangleBorder(borderRadius: AppRadius.sm),
+        ),
+        icon: Icon(icon, size: 18),
+      ),
+    );
+  }
+
+  Widget _buildTagsSection(bool disabled) {
+    final legacyOverflow = _doc.tags.length > kLocalMaxTagsPerNote;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Wrap(
+          spacing: AppSpace.xs,
+          runSpacing: AppSpace.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            MonoLabel(
+              legacyOverflow
+                  ? '${_doc.tags.length} TAGS (LEGACY)'
+                  : '${_doc.tags.length}/$kLocalMaxTagsPerNote TAGS',
+              color: legacyOverflow ? AppColors.error : AppColors.slateData,
+            ),
+            for (final tag in _doc.tags)
+              InputChip(
+                label: Text('#$tag'),
+                labelStyle: AppType.labelMono.copyWith(color: AppColors.ink),
+                backgroundColor: AppColors.surfaceLowest,
+                side: const BorderSide(
+                  color: AppColors.outlineVariant,
+                  width: AppStroke.rule,
+                ),
+                deleteButtonTooltipMessage: 'Remove tag $tag',
+                onDeleted: disabled ? null : () => _removeTag(tag),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpace.xs),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                focusNode: _tagInputFocus,
+                controller: _tagInput,
+                enabled: !disabled,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _addTag(),
+                decoration: const InputDecoration(
+                  labelText: 'Add tag',
+                  hintText: 'Up to 3 tags, 15 chars each',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpace.sm),
+            OutlinedButton(
+              onPressed: disabled ? null : _addTag,
+              child: const Text('Add tag'),
+            ),
+          ],
+        ),
+        if (_tagError case final message?) ...<Widget>[
+          const SizedBox(height: AppSpace.xs),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              message,
+              style: AppType.bodySm.copyWith(color: AppColors.error),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildToolbar(bool disabled) {
+    final activeText = _activeTextBlock();
+    final canFormat = !disabled && activeText != null;
+    final ctrl = activeText?.controller;
+    return EditorialModule(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpace.sm,
+        vertical: AppSpace.xs,
+      ),
+      fill: AppColors.surfaceLow,
+      child: Wrap(
+        spacing: AppSpace.xs,
+        runSpacing: AppSpace.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          _buildFormatButton(
+            label: 'Bold (Ctrl+B)',
+            icon: Icons.format_bold,
+            flag: LocalNoteTextStyle.bold,
+            enabled: canFormat,
+            active: ctrl?.hasStyle(LocalNoteTextStyle.bold) ?? false,
+          ),
+          _buildFormatButton(
+            label: 'Italic (Ctrl+I)',
+            icon: Icons.format_italic,
+            flag: LocalNoteTextStyle.italic,
+            enabled: canFormat,
+            active: ctrl?.hasStyle(LocalNoteTextStyle.italic) ?? false,
+          ),
+          _buildFormatButton(
+            label: 'Underline (Ctrl+U)',
+            icon: Icons.format_underlined,
+            flag: LocalNoteTextStyle.underline,
+            enabled: canFormat,
+            active: ctrl?.hasStyle(LocalNoteTextStyle.underline) ?? false,
+          ),
+          _buildFormatButton(
+            label: 'Strikethrough',
+            icon: Icons.format_strikethrough,
+            flag: LocalNoteTextStyle.strike,
+            enabled: canFormat,
+            active: ctrl?.hasStyle(LocalNoteTextStyle.strike) ?? false,
+          ),
+          _buildFormatButton(
+            label: 'Heading',
+            icon: Icons.title,
+            flag: LocalNoteTextStyle.heading,
+            enabled: canFormat,
+            active: ctrl?.hasStyle(LocalNoteTextStyle.heading) ?? false,
+          ),
+          const SizedBox(width: AppSpace.xs),
+          TextButton.icon(
+            onPressed: disabled ? null : _addTextBlock,
+            icon: const Icon(Icons.notes, size: 16),
+            label: const Text('Add text'),
+          ),
+          TextButton.icon(
+            onPressed: disabled ? null : _addChecklistBlock,
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('Add item'),
+          ),
+          TextButton.icon(
+            focusNode: _addImageButtonFocus,
+            onPressed: disabled || _mediaBusy ? null : _pickImage,
+            icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+            label: Text(
+              'Add image (${_doc.imageCount}/$kLocalMaxImagesPerNote)',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBlockRow({
+    required int index,
+    required _EditorBlock block,
+    required bool disabled,
+    required int proseIndex,
+    required int checklistIndex,
+    required int imageIndex,
+    required int totalImages,
+  }) {
+    if (block.isImage) {
+      final b64 = block.imageBase64!;
+      final bytes = _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
+      final kb = (bytes.length / 1000).toStringAsFixed(1);
+      final label = totalImages > 1
+          ? 'Image $imageIndex of $totalImages ($kb KB)'
+          : 'Image ($kb KB)';
+      return Padding(
+        key: ObjectKey(block),
+        padding: const EdgeInsets.only(bottom: AppSpace.sm),
+        child: EditorialModule(
+          fill: AppColors.surfaceLowest,
+          padding: const EdgeInsets.all(AppSpace.sm),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Semantics(
+                button: true,
+                label: '$label. Activate to view and zoom.',
+                child: InkWell(
+                  focusNode: block.viewButtonFocus,
+                  borderRadius: AppRadius.sm,
+                  onTap: () => _openImageViewer(index),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: ClipRRect(
+                      borderRadius: AppRadius.sm,
+                      child: Image.memory(
+                        bytes,
+                        cacheWidth: 720,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => const Padding(
+                          padding: EdgeInsets.all(AppSpace.md),
+                          child: Text('Image could not be displayed.'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpace.xs),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: AppRadius.sm,
+                      onTap: () => _openImageViewer(index),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: MonoLabel(label),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Move image $imageIndex up',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled || index == 0
+                        ? null
+                        : () => _moveBlock(index, -1),
+                    icon: const Icon(Icons.arrow_upward, size: 18),
+                  ),
+                  IconButton(
+                    tooltip: 'Move image $imageIndex down',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled || index == _blocks.length - 1
+                        ? null
+                        : () => _moveBlock(index, 1),
+                    icon: const Icon(Icons.arrow_downward, size: 18),
+                  ),
+                  IconButton(
+                    tooltip: 'Remove image $imageIndex',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled ? null : () => _removeBlock(index),
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final isChecklist = block.isChecklist;
+    final label = isChecklist
+        ? 'Item $checklistIndex'
+        : (proseIndex == 1 ? 'Body' : 'Text $proseIndex');
+    final moveUpTip =
+        isChecklist ? 'Move item $checklistIndex up' : 'Move block up';
+    final moveDownTip =
+        isChecklist ? 'Move item $checklistIndex down' : 'Move block down';
+    final removeTip =
+        isChecklist ? 'Remove item $checklistIndex' : 'Remove block';
     final platform = Theme.of(context).platform;
-    final saveShortcut = localSaveShortcutLabel(platform: platform);
-    return Shortcuts(
-      shortcuts: buildLocalEditorShortcuts(platform),
+
+    final field = Shortcuts(
+      shortcuts: buildLocalFormatShortcuts(platform),
       child: Actions(
         actions: <Type, Action<Intent>>{
-          SaveLocalNoteIntent: CallbackAction<SaveLocalNoteIntent>(
-            onInvoke: (_) {
-              _submitFromShortcut();
-              return null;
-            },
-          ),
-          CloseLocalWorkspaceIntent: CallbackAction<CloseLocalWorkspaceIntent>(
-            onInvoke: (_) {
-              if (!disabled) {
-                widget.onCancel();
+          ToggleLocalStyleIntent: CallbackAction<ToggleLocalStyleIntent>(
+            onInvoke: (intent) {
+              if (!disabled &&
+                  !hasActiveTextComposition(
+                    <TextEditingController>[block.controller!],
+                  )) {
+                _activeBlockIndex = index;
+                _toggleStyle(intent.flag);
               }
               return null;
             },
           ),
         },
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(AppSpace.md),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: TextField(
+          focusNode: block.focusNode,
+          controller: block.controller,
+          enabled: !disabled,
+          minLines:
+              !isChecklist && _blocks.length == 1 ? 4 : (isChecklist ? 1 : 2),
+          maxLines: null,
+          keyboardType: TextInputType.multiline,
+          decoration: InputDecoration(
+            labelText: label,
+            hintText: isChecklist ? 'Checklist item...' : 'Write your note...',
+          ),
+        ),
+      ),
+    );
+
+    return Padding(
+      key: ObjectKey(block),
+      padding: const EdgeInsets.only(bottom: AppSpace.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              if (isChecklist)
+                Checkbox(
+                  semanticLabel: 'Item $checklistIndex complete',
+                  value: block.done,
+                  onChanged: disabled
+                      ? null
+                      : (value) {
+                          setState(() => block.done = value ?? false);
+                          _doc.setDone(index, block.done);
+                          _markDirty();
+                        },
+                ),
+              Expanded(child: field),
+            ],
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              spacing: 2,
               children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          MonoLabel(
-                            widget.session.isNew
-                                ? 'NEW ${isTodo ? 'CHECKLIST' : 'TEXT NOTE'}'
-                                : 'EDIT ${isTodo ? 'CHECKLIST' : 'TEXT NOTE'}',
-                          ),
-                          const SizedBox(height: 2),
-                          const Text(
-                            'Device-local note',
-                            style: AppType.bodySm,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (widget.onDelete != null)
-                      OutlinedButton.icon(
-                        focusNode: _deleteButtonFocus,
-                        onPressed: disabled ? null : widget.onDelete,
-                        icon: const Icon(Icons.delete_outline, size: 18),
-                        label: const Text('Delete'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.error,
-                          side: const BorderSide(
-                            color: AppColors.error,
-                            width: AppStroke.hairline,
-                          ),
+                IconButton(
+                  tooltip:
+                      isChecklist ? 'Convert to text' : 'Convert to checklist',
+                  visualDensity: VisualDensity.compact,
+                  onPressed:
+                      disabled ? null : () => _toggleBlockChecklist(index),
+                  icon: Icon(
+                    isChecklist ? Icons.notes : Icons.check_box_outlined,
+                    size: 18,
+                  ),
+                ),
+                if (block.controller!.text.contains('\n'))
+                  IconButton(
+                    tooltip: 'Split block at cursor',
+                    visualDensity: VisualDensity.compact,
+                    onPressed:
+                        disabled ? null : () => _splitBlockAtCursor(index),
+                    icon: const Icon(Icons.call_split, size: 18),
+                  ),
+                if (_blocks.length > 1) ...<Widget>[
+                  IconButton(
+                    tooltip: moveUpTip,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled || index == 0
+                        ? null
+                        : () => _moveBlock(index, -1),
+                    icon: const Icon(Icons.arrow_upward, size: 18),
+                  ),
+                  IconButton(
+                    tooltip: moveDownTip,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled || index == _blocks.length - 1
+                        ? null
+                        : () => _moveBlock(index, 1),
+                    icon: const Icon(Icons.arrow_downward, size: 18),
+                  ),
+                  IconButton(
+                    tooltip: removeTip,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled ? null : () => _removeBlock(index),
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+                ] else if (isChecklist)
+                  IconButton(
+                    tooltip: removeTip,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled ? null : () => _removeBlock(index),
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _editorHeadingLabel() {
+    final hasCheck = _blocks.any((b) => b.isChecklist);
+    final hasProseOrImage = _blocks.any((b) => !b.isChecklist);
+    final prefix = widget.session.isNew ? 'NEW' : 'EDIT';
+    if (hasCheck && hasProseOrImage && _doc.sourceKind == NoteKind.text) {
+      return '$prefix MIXED NOTE';
+    }
+    if (widget.session.kind == NoteKind.todo && !hasProseOrImage) {
+      return '$prefix CHECKLIST';
+    }
+    if (widget.session.kind == NoteKind.todo && hasProseOrImage) {
+      return '$prefix MIXED NOTE';
+    }
+    return '$prefix TEXT NOTE';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = _saving || widget.busy;
+    final saveDisabled = disabled || _mediaBusy;
+    final platform = Theme.of(context).platform;
+    final saveShortcut = localSaveShortcutLabel(platform: platform);
+    final overWords = _wordCount > _wordLimit.ceiling;
+    final totalImages = _blocks.where((b) => b.isImage).length;
+    var proseIdx = 0;
+    var checklistIdx = 0;
+    var imageIdx = 0;
+
+    return Focus(
+      focusNode: _editorScopeFocus,
+      canRequestFocus: false,
+      skipTraversal: true,
+      child: Shortcuts(
+        shortcuts: buildLocalEditorShortcuts(platform),
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            SaveLocalNoteIntent: CallbackAction<SaveLocalNoteIntent>(
+              onInvoke: (_) {
+                _submitFromShortcut();
+                return null;
+              },
+            ),
+            CloseLocalWorkspaceIntent:
+                CallbackAction<CloseLocalWorkspaceIntent>(
+              onInvoke: (_) {
+                if (!disabled) {
+                  widget.onCancel();
+                }
+                return null;
+              },
+            ),
+          },
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(AppSpace.md),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            MonoLabel(_editorHeadingLabel()),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Device-local note',
+                              style: AppType.bodySm,
+                            ),
+                          ],
                         ),
                       ),
-                  ],
-                ),
-                const SizedBox(height: AppSpace.md),
-                TextField(
-                  focusNode: _titleFocus,
-                  controller: _title,
-                  enabled: !disabled,
-                  maxLength: kLocalMaxTitleLength,
-                  decoration: const InputDecoration(
-                    labelText: 'Title',
-                    hintText: 'Note title',
+                      if (widget.onDelete != null)
+                        OutlinedButton.icon(
+                          focusNode: _deleteButtonFocus,
+                          onPressed: disabled ? null : widget.onDelete,
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          label: const Text('Delete'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.error,
+                            side: const BorderSide(
+                              color: AppColors.error,
+                              width: AppStroke.hairline,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: AppSpace.sm),
-                TextField(
-                  controller: _body,
-                  enabled: !disabled,
-                  minLines: isTodo ? 2 : 8,
-                  maxLines: null,
-                  keyboardType: TextInputType.multiline,
-                  decoration: InputDecoration(
-                    labelText: isTodo ? 'Notes (optional)' : 'Body',
-                    hintText:
-                        isTodo ? 'Optional context...' : 'Write your note...',
-                  ),
-                ),
-                if (isTodo) ...<Widget>[
-                  const SizedBox(height: AppSpace.lg),
-                  SectionHeader(
-                    'Checklist (${_items.length})',
-                    trailing: TextButton.icon(
-                      onPressed:
-                          disabled || _items.length >= kLocalMaxChecklistItems
-                              ? null
-                              : _addItem,
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('Add item'),
+                  const SizedBox(height: AppSpace.md),
+                  TextField(
+                    focusNode: _titleFocus,
+                    controller: _title,
+                    enabled: !disabled,
+                    maxLength: kLocalMaxTitleLength,
+                    maxLengthEnforcement: MaxLengthEnforcement.none,
+                    decoration: const InputDecoration(
+                      labelText: 'Title',
+                      hintText: 'Note title',
                     ),
                   ),
                   const SizedBox(height: AppSpace.sm),
-                  for (var i = 0; i < _items.length; i++)
-                    Padding(
-                      key: ObjectKey(_items[i]),
-                      padding: const EdgeInsets.only(bottom: AppSpace.sm),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                  _buildTagsSection(disabled),
+                  const SizedBox(height: AppSpace.md),
+                  _buildToolbar(disabled),
+                  if (_mediaBusy) ...<Widget>[
+                    const SizedBox(height: AppSpace.xs),
+                    const LinearProgressIndicator(minHeight: 2),
+                  ],
+                  if (_mediaStatus case final note?) ...<Widget>[
+                    const SizedBox(height: AppSpace.xs),
+                    Semantics(
+                      liveRegion: true,
+                      child: MonoLabel(note, color: AppColors.signal),
+                    ),
+                  ],
+                  const SizedBox(height: AppSpace.sm),
+                  if (_blocks.isEmpty)
+                    EditorialModule(
+                      padding: const EdgeInsets.all(AppSpace.sm + 4),
+                      fill: AppColors.surfaceLowest,
+                      child: Text(
+                        widget.session.kind == NoteKind.todo
+                            ? 'No items yet. Use Add item, Add text, or Add image above.'
+                            : 'No blocks yet. Use Add text, Add item, or Add image above.',
+                        style: AppType.bodySm,
+                      ),
+                    )
+                  else
+                    for (var i = 0; i < _blocks.length; i++)
+                      _buildBlockRow(
+                        index: i,
+                        block: _blocks[i],
+                        disabled: disabled,
+                        proseIndex:
+                            !_blocks[i].isImage && !_blocks[i].isChecklist
+                                ? ++proseIdx
+                                : proseIdx,
+                        checklistIndex: _blocks[i].isChecklist
+                            ? ++checklistIdx
+                            : checklistIdx,
+                        imageIndex: _blocks[i].isImage ? ++imageIdx : imageIdx,
+                        totalImages: totalImages,
+                      ),
+                  const SizedBox(height: AppSpace.md),
+                  Wrap(
+                    spacing: AppSpace.lg,
+                    runSpacing: AppSpace.xs,
+                    children: <Widget>[
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: <Widget>[
-                              Checkbox(
-                                semanticLabel: 'Item ${i + 1} complete',
-                                value: _items[i].done,
-                                onChanged: disabled
-                                    ? null
-                                    : (value) {
-                                        setState(
-                                          () => _items[i].done = value ?? false,
-                                        );
-                                        _markDirty();
-                                      },
-                              ),
-                              Expanded(
-                                child: TextField(
-                                  controller: _items[i].controller,
-                                  enabled: !disabled,
-                                  decoration: InputDecoration(
-                                    labelText: 'Item ${i + 1}',
+                          Switch(
+                            value: _pinned,
+                            onChanged: disabled
+                                ? null
+                                : (value) {
+                                    setState(() => _pinned = value);
+                                    _markDirty();
+                                  },
+                          ),
+                          const Text('Pinned', style: AppType.bodyMd),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Switch(
+                            value: _important,
+                            onChanged: disabled
+                                ? null
+                                : (value) {
+                                    setState(() => _important = value);
+                                    _markDirty();
+                                  },
+                          ),
+                          const Text('Important', style: AppType.bodyMd),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (_error case final message?) ...<Widget>[
+                    const SizedBox(height: AppSpace.md),
+                    Semantics(
+                      liveRegion: true,
+                      child: EditorialModule(
+                        fill: AppColors.errorContainer,
+                        padding: const EdgeInsets.all(AppSpace.sm + 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              message,
+                              style: AppType.bodySm
+                                  .copyWith(color: AppColors.onErrorContainer),
+                            ),
+                            if (_isConflict) ...<Widget>[
+                              const SizedBox(height: AppSpace.sm),
+                              Wrap(
+                                spacing: AppSpace.sm,
+                                runSpacing: AppSpace.sm,
+                                children: <Widget>[
+                                  if (widget.session.original != null)
+                                    OutlinedButton(
+                                      focusNode: _reloadNewerFocus,
+                                      onPressed: disabled
+                                          ? null
+                                          : widget.onReloadNewer,
+                                      child: const Text('Reload newer version'),
+                                    ),
+                                  ElevatedButton(
+                                    focusNode: _saveAsCopyFocus,
+                                    onPressed: saveDisabled
+                                        ? null
+                                        : () => _submit(saveAsCopy: true),
+                                    child: const Text('Save as copy'),
                                   ),
-                                ),
+                                ],
                               ),
                             ],
-                          ),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Wrap(
-                              spacing: 2,
-                              children: <Widget>[
-                                IconButton(
-                                  tooltip: 'Move item ${i + 1} up',
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: disabled || i == 0
-                                      ? null
-                                      : () => _moveItem(i, -1),
-                                  icon:
-                                      const Icon(Icons.arrow_upward, size: 18),
-                                ),
-                                IconButton(
-                                  tooltip: 'Move item ${i + 1} down',
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: disabled || i == _items.length - 1
-                                      ? null
-                                      : () => _moveItem(i, 1),
-                                  icon: const Icon(Icons.arrow_downward,
-                                      size: 18),
-                                ),
-                                IconButton(
-                                  tooltip: 'Remove item ${i + 1}',
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed:
-                                      disabled ? null : () => _removeItem(i),
-                                  icon: const Icon(Icons.close, size: 18),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-                const SizedBox(height: AppSpace.md),
-                Wrap(
-                  spacing: AppSpace.lg,
-                  runSpacing: AppSpace.xs,
-                  children: <Widget>[
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Switch(
-                          value: _pinned,
-                          onChanged: disabled
-                              ? null
-                              : (value) {
-                                  setState(() => _pinned = value);
-                                  _markDirty();
-                                },
-                        ),
-                        const Text('Pinned', style: AppType.bodyMd),
-                      ],
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Switch(
-                          value: _important,
-                          onChanged: disabled
-                              ? null
-                              : (value) {
-                                  setState(() => _important = value);
-                                  _markDirty();
-                                },
-                        ),
-                        const Text('Important', style: AppType.bodyMd),
-                      ],
-                    ),
-                  ],
-                ),
-                if (_error case final message?) ...<Widget>[
-                  const SizedBox(height: AppSpace.md),
-                  Semantics(
-                    liveRegion: true,
-                    child: EditorialModule(
-                      fill: AppColors.errorContainer,
-                      padding: const EdgeInsets.all(AppSpace.sm + 4),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            message,
-                            style: AppType.bodySm
-                                .copyWith(color: AppColors.onErrorContainer),
-                          ),
-                          if (_isConflict) ...<Widget>[
-                            const SizedBox(height: AppSpace.sm),
-                            Wrap(
-                              spacing: AppSpace.sm,
-                              runSpacing: AppSpace.sm,
-                              children: <Widget>[
-                                if (widget.session.original != null)
-                                  OutlinedButton(
-                                    focusNode: _reloadNewerFocus,
-                                    onPressed:
-                                        disabled ? null : widget.onReloadNewer,
-                                    child: const Text('Reload newer version'),
-                                  ),
-                                ElevatedButton(
-                                  focusNode: _saveAsCopyFocus,
-                                  onPressed: disabled
-                                      ? null
-                                      : () => _submit(saveAsCopy: true),
-                                  child: const Text('Save as copy'),
-                                ),
-                              ],
-                            ),
                           ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: AppSpace.lg),
-                Wrap(
-                  spacing: AppSpace.sm,
-                  runSpacing: AppSpace.sm,
-                  alignment: WrapAlignment.end,
-                  children: <Widget>[
-                    OutlinedButton(
-                      onPressed: disabled ? null : widget.onCancel,
-                      child: const Text('Cancel'),
-                    ),
-                    Tooltip(
-                      message: 'Save note ($saveShortcut)',
-                      child: ElevatedButton(
-                        focusNode: _saveButtonFocus,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.signal,
-                          foregroundColor: Colors.white,
                         ),
-                        onPressed: disabled ? null : () => _submit(),
-                        child: _saving
-                            ? const SizedBox(
-                                height: 18,
-                                width: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                      Colors.white),
-                                ),
-                              )
-                            : const Text('Save'),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: AppSpace.xs + 2),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: MonoLabel(
-                    '$saveShortcut TO SAVE · ESC TO CLOSE',
-                    color: AppColors.slateData,
+                  const SizedBox(height: AppSpace.lg),
+                  Wrap(
+                    spacing: AppSpace.sm,
+                    runSpacing: AppSpace.sm,
+                    alignment: WrapAlignment.end,
+                    children: <Widget>[
+                      OutlinedButton(
+                        onPressed: disabled ? null : widget.onCancel,
+                        child: const Text('Cancel'),
+                      ),
+                      Tooltip(
+                        message: _mediaBusy
+                            ? 'Wait for image processing to finish'
+                            : 'Save note ($saveShortcut)',
+                        child: ElevatedButton(
+                          focusNode: _saveButtonFocus,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.signal,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: saveDisabled ? null : () => _submit(),
+                          child: _saving
+                              ? const SizedBox(
+                                  height: 18,
+                                  width: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      Colors.white,
+                                    ),
+                                  ),
+                                )
+                              : const Text('Save'),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: AppSpace.xs + 2),
+                  Wrap(
+                    spacing: AppSpace.md,
+                    runSpacing: AppSpace.xs,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: <Widget>[
+                      MonoLabel(
+                        '$_wordCount / ${_wordLimit.label}',
+                        color:
+                            overWords ? AppColors.error : AppColors.slateData,
+                      ),
+                      MonoLabel(
+                        '$saveShortcut TO SAVE · ESC TO CLOSE',
+                        color: AppColors.slateData,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
