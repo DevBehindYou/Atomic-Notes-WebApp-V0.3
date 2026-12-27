@@ -193,6 +193,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     _searchIndex = LocalWorkspaceSearchIndex.fromSnapshot(
       snap,
       snapshotRevision: snapRev,
+      previous: _searchIndex,
     );
     final candidate = _searchIndex.evaluate(_searchQuery);
     if (shouldApplySearchResult(
@@ -1695,6 +1696,7 @@ class _EditorBlock {
   })  : imageBase64 = null,
         lastText = text,
         lastStyles = styles,
+        hadNewline = text.contains('\n'),
         controller = LocalRichNoteController(text: text, styles: styles),
         focusNode = FocusNode(debugLabel: 'c43-block-text'),
         viewButtonFocus = null;
@@ -1705,6 +1707,7 @@ class _EditorBlock {
         done = false,
         lastText = '',
         lastStyles = const <LocalStyleRun>[],
+        hadNewline = false,
         controller = null,
         focusNode = null,
         viewButtonFocus = FocusNode(debugLabel: 'c43-block-image-view');
@@ -1714,6 +1717,7 @@ class _EditorBlock {
   bool done;
   String lastText;
   List<LocalStyleRun> lastStyles;
+  bool hadNewline;
   final LocalRichNoteController? controller;
   final FocusNode? focusNode;
   final FocusNode? viewButtonFocus;
@@ -1787,6 +1791,10 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   );
   late final List<_EditorBlock> _blocks = <_EditorBlock>[];
   final Map<String, Uint8List> _imageBytesCache = <String, Uint8List>{};
+  final Map<String, ImageProvider> _imageThumbProviders =
+      <String, ImageProvider>{};
+  final ValueNotifier<int> _wordCountNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _activeToolbarFlags = ValueNotifier<int>(0);
   late final LocalEditorImageAdapter _imageAdapter =
       widget.imageAdapter ?? createLocalEditorImageAdapter();
   void Function()? _disposePasteListener;
@@ -1828,6 +1836,8 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       title: _title.text,
       lines: _doc.lines,
     );
+    _wordCountNotifier.value = _wordCount;
+    _activeToolbarFlags.value = _computeActiveToolbarFlags();
     _title.addListener(_onTitleChanged);
     _tagInput.addListener(_onTagInputChanged);
     _disposePasteListener = _imageAdapter.listenForImagePaste(
@@ -1848,7 +1858,8 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   _EditorBlock _createBlockFromLine(LocalNoteLine line) {
     if (line.isImage) {
       final b64 = line.imageBase64!;
-      _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
+      final bytes = _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
+      _thumbProviderFor(b64, bytes);
       return _EditorBlock.image(base64: b64);
     }
     final block = _EditorBlock.text(
@@ -1861,6 +1872,50 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     return block;
   }
 
+  ImageProvider _thumbProviderFor(String b64, Uint8List bytes) =>
+      _imageThumbProviders.putIfAbsent(
+        b64,
+        () => ResizeImage.resizeIfNeeded(720, null, MemoryImage(bytes)),
+      );
+
+  void _evictProvider(ImageProvider provider) {
+    final cache = PaintingBinding.instance.imageCache;
+    // ResizeImage stores entries under ResizeImageKey, not the provider itself.
+    provider.obtainKey(ImageConfiguration.empty).then((Object key) {
+      cache.evict(key, includeLive: false);
+    });
+  }
+
+  void _evictImageThumb(String b64) {
+    final provider = _imageThumbProviders.remove(b64);
+    if (provider != null) {
+      _evictProvider(provider);
+    }
+    _imageBytesCache.remove(b64);
+  }
+
+  int _computeActiveToolbarFlags() {
+    final ctrl = _activeTextBlock()?.controller;
+    if (ctrl == null) return 0;
+    var mask = 0;
+    if (ctrl.hasStyle(LocalNoteTextStyle.bold)) {
+      mask |= LocalNoteTextStyle.bold;
+    }
+    if (ctrl.hasStyle(LocalNoteTextStyle.italic)) {
+      mask |= LocalNoteTextStyle.italic;
+    }
+    if (ctrl.hasStyle(LocalNoteTextStyle.underline)) {
+      mask |= LocalNoteTextStyle.underline;
+    }
+    if (ctrl.hasStyle(LocalNoteTextStyle.strike)) {
+      mask |= LocalNoteTextStyle.strike;
+    }
+    if (ctrl.hasStyle(LocalNoteTextStyle.heading)) {
+      mask |= LocalNoteTextStyle.heading;
+    }
+    return mask;
+  }
+
   void _attachBlockListeners(_EditorBlock block) {
     final controller = block.controller!;
     final focusNode = block.focusNode!;
@@ -1869,7 +1924,9 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       if (focusNode.hasFocus && mounted) {
         final idx = _blocks.indexOf(block);
         if (idx >= 0 && _activeBlockIndex != idx) {
-          setState(() => _activeBlockIndex = idx);
+          _activeBlockIndex = idx;
+          _activeToolbarFlags.value = _computeActiveToolbarFlags();
+          setState(() {});
         }
       }
     });
@@ -1888,7 +1945,13 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       block.dispose();
     }
     _blocks.clear();
+    for (final provider in _imageThumbProviders.values) {
+      _evictProvider(provider);
+    }
+    _imageThumbProviders.clear();
     _imageBytesCache.clear();
+    _wordCountNotifier.dispose();
+    _activeToolbarFlags.dispose();
     _editorScopeFocus.dispose();
     _titleFocus.dispose();
     _tagInputFocus.dispose();
@@ -1905,10 +1968,9 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       title: _title.text,
       lines: _doc.lines,
     );
-    if (count != _wordCount && mounted) {
-      setState(() => _wordCount = count);
-    } else {
-      _wordCount = count;
+    _wordCount = count;
+    if (_wordCountNotifier.value != count) {
+      _wordCountNotifier.value = count;
     }
   }
 
@@ -1939,21 +2001,31 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     final textChanged = nextText != block.lastText;
     final stylesChanged = !_sameStyleList(nextStyles, block.lastStyles);
     if (!textChanged && !stylesChanged) {
-      // Selection-only change: repaint formatting toggle states if active.
+      // Selection-only change: update only the 5-button toolbar notifier so
+      // long prose blocks, images, tags, and footer controls do not rebuild.
       if (_activeBlockIndex == idx && mounted) {
-        setState(() {});
+        _activeToolbarFlags.value = _computeActiveToolbarFlags();
       }
       return;
     }
     block.lastText = nextText;
     block.lastStyles = nextStyles;
+    var newlineVisibilityChanged = false;
     if (textChanged) {
+      final hasNewline = nextText.contains('\n');
+      if (hasNewline != block.hadNewline) {
+        block.hadNewline = hasNewline;
+        newlineVisibilityChanged = true;
+      }
       _doc.replaceText(idx, nextText);
       _recomputeWordCount();
     }
     _doc.replaceStyles(idx, nextStyles);
     _markDirty();
     if (_activeBlockIndex == idx && mounted) {
+      _activeToolbarFlags.value = _computeActiveToolbarFlags();
+    }
+    if (newlineVisibilityChanged && mounted) {
       setState(() {});
     }
   }
@@ -2182,7 +2254,12 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     block.lastStyles = nextStyles;
     _doc.replaceStyles(idx, nextStyles);
     _markDirty();
-    setState(() => _activeBlockIndex = idx);
+    final changedActive = _activeBlockIndex != idx;
+    _activeBlockIndex = idx;
+    _activeToolbarFlags.value = _computeActiveToolbarFlags();
+    if (changedActive && mounted) {
+      setState(() {});
+    }
   }
 
   void _addTextBlock() {
@@ -2565,7 +2642,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       removed.dispose();
       if (removedB64 != null &&
           !_blocks.any((b) => b.imageBase64 == removedB64)) {
-        _imageBytesCache.remove(removedB64);
+        _evictImageThumb(removedB64);
       }
       if (_activeBlockIndex >= _blocks.length) {
         _activeBlockIndex = _blocks.length - 1;
@@ -2678,73 +2755,75 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   Widget _buildToolbar(bool disabled) {
     final activeText = _activeTextBlock();
     final canFormat = !disabled && activeText != null;
-    final ctrl = activeText?.controller;
     return EditorialModule(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpace.sm,
         vertical: AppSpace.xs,
       ),
       fill: AppColors.surfaceLow,
-      child: Wrap(
-        spacing: AppSpace.xs,
-        runSpacing: AppSpace.xs,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[
-          _buildFormatButton(
-            label: 'Bold (Ctrl+B)',
-            icon: Icons.format_bold,
-            flag: LocalNoteTextStyle.bold,
-            enabled: canFormat,
-            active: ctrl?.hasStyle(LocalNoteTextStyle.bold) ?? false,
-          ),
-          _buildFormatButton(
-            label: 'Italic (Ctrl+I)',
-            icon: Icons.format_italic,
-            flag: LocalNoteTextStyle.italic,
-            enabled: canFormat,
-            active: ctrl?.hasStyle(LocalNoteTextStyle.italic) ?? false,
-          ),
-          _buildFormatButton(
-            label: 'Underline (Ctrl+U)',
-            icon: Icons.format_underlined,
-            flag: LocalNoteTextStyle.underline,
-            enabled: canFormat,
-            active: ctrl?.hasStyle(LocalNoteTextStyle.underline) ?? false,
-          ),
-          _buildFormatButton(
-            label: 'Strikethrough',
-            icon: Icons.format_strikethrough,
-            flag: LocalNoteTextStyle.strike,
-            enabled: canFormat,
-            active: ctrl?.hasStyle(LocalNoteTextStyle.strike) ?? false,
-          ),
-          _buildFormatButton(
-            label: 'Heading',
-            icon: Icons.title,
-            flag: LocalNoteTextStyle.heading,
-            enabled: canFormat,
-            active: ctrl?.hasStyle(LocalNoteTextStyle.heading) ?? false,
-          ),
-          const SizedBox(width: AppSpace.xs),
-          TextButton.icon(
-            onPressed: disabled ? null : _addTextBlock,
-            icon: const Icon(Icons.notes, size: 16),
-            label: const Text('Add text'),
-          ),
-          TextButton.icon(
-            onPressed: disabled ? null : _addChecklistBlock,
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('Add item'),
-          ),
-          TextButton.icon(
-            focusNode: _addImageButtonFocus,
-            onPressed: disabled || _mediaBusy ? null : _pickImage,
-            icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
-            label: Text(
-              'Add image (${_doc.imageCount}/$kLocalMaxImagesPerNote)',
+      child: ValueListenableBuilder<int>(
+        valueListenable: _activeToolbarFlags,
+        builder: (context, flags, _) => Wrap(
+          spacing: AppSpace.xs,
+          runSpacing: AppSpace.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            _buildFormatButton(
+              label: 'Bold (Ctrl+B)',
+              icon: Icons.format_bold,
+              flag: LocalNoteTextStyle.bold,
+              enabled: canFormat,
+              active: (flags & LocalNoteTextStyle.bold) != 0,
             ),
-          ),
-        ],
+            _buildFormatButton(
+              label: 'Italic (Ctrl+I)',
+              icon: Icons.format_italic,
+              flag: LocalNoteTextStyle.italic,
+              enabled: canFormat,
+              active: (flags & LocalNoteTextStyle.italic) != 0,
+            ),
+            _buildFormatButton(
+              label: 'Underline (Ctrl+U)',
+              icon: Icons.format_underlined,
+              flag: LocalNoteTextStyle.underline,
+              enabled: canFormat,
+              active: (flags & LocalNoteTextStyle.underline) != 0,
+            ),
+            _buildFormatButton(
+              label: 'Strikethrough',
+              icon: Icons.format_strikethrough,
+              flag: LocalNoteTextStyle.strike,
+              enabled: canFormat,
+              active: (flags & LocalNoteTextStyle.strike) != 0,
+            ),
+            _buildFormatButton(
+              label: 'Heading',
+              icon: Icons.title,
+              flag: LocalNoteTextStyle.heading,
+              enabled: canFormat,
+              active: (flags & LocalNoteTextStyle.heading) != 0,
+            ),
+            const SizedBox(width: AppSpace.xs),
+            TextButton.icon(
+              onPressed: disabled ? null : _addTextBlock,
+              icon: const Icon(Icons.notes, size: 16),
+              label: const Text('Add text'),
+            ),
+            TextButton.icon(
+              onPressed: disabled ? null : _addChecklistBlock,
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Add item'),
+            ),
+            TextButton.icon(
+              focusNode: _addImageButtonFocus,
+              onPressed: disabled || _mediaBusy ? null : _pickImage,
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+              label: Text(
+                'Add image (${_doc.imageCount}/$kLocalMaxImagesPerNote)',
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2785,9 +2864,8 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                     constraints: const BoxConstraints(maxHeight: 220),
                     child: ClipRRect(
                       borderRadius: AppRadius.sm,
-                      child: Image.memory(
-                        bytes,
-                        cacheWidth: 720,
+                      child: Image(
+                        image: _thumbProviderFor(b64, bytes),
                         fit: BoxFit.contain,
                         errorBuilder: (_, __, ___) => const Padding(
                           padding: EdgeInsets.all(AppSpace.md),
@@ -2994,7 +3072,6 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     final saveDisabled = disabled || _mediaBusy;
     final platform = Theme.of(context).platform;
     final saveShortcut = localSaveShortcutLabel(platform: platform);
-    final overWords = _wordCount > _wordLimit.ceiling;
     final totalImages = _blocks.where((b) => b.isImage).length;
     var proseIdx = 0;
     var checklistIdx = 0;
@@ -3241,10 +3318,14 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                     runSpacing: AppSpace.xs,
                     alignment: WrapAlignment.spaceBetween,
                     children: <Widget>[
-                      MonoLabel(
-                        '$_wordCount / ${_wordLimit.label}',
-                        color:
-                            overWords ? AppColors.error : AppColors.slateData,
+                      ValueListenableBuilder<int>(
+                        valueListenable: _wordCountNotifier,
+                        builder: (context, count, _) => MonoLabel(
+                          '$count / ${_wordLimit.label}',
+                          color: count > _wordLimit.ceiling
+                              ? AppColors.error
+                              : AppColors.slateData,
+                        ),
                       ),
                       MonoLabel(
                         '$saveShortcut TO SAVE · ESC TO CLOSE',

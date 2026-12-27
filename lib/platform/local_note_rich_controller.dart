@@ -21,8 +21,10 @@ class LocalRichNoteController extends TextEditingController {
 
   List<int> _flags = <int>[];
   int? _typingFlags;
+  List<LocalStyleRun>? _cachedStyles;
 
   void _applyInitialStyles(String text, List<LocalStyleRun> styles) {
+    _cachedStyles = null;
     _flags = List<int>.filled(text.length, 0, growable: true);
     for (final run in styles) {
       if (run.end <= run.start) continue;
@@ -50,7 +52,11 @@ class LocalRichNoteController extends TextEditingController {
   }
 
   /// Disjoint, sorted, nonempty runs; adjacent identical styles are merged.
+  /// Cached until text or style flags mutate so selection/caret moves do not
+  /// rescan the full block buffer.
   List<LocalStyleRun> get styles {
+    final cached = _cachedStyles;
+    if (cached != null) return cached;
     final result = <LocalStyleRun>[];
     var start = 0;
     while (start < _flags.length) {
@@ -62,7 +68,7 @@ class LocalRichNoteController extends TextEditingController {
       if (flags != 0) result.add(LocalStyleRun(start, end, flags));
       start = end;
     }
-    return List<LocalStyleRun>.unmodifiable(result);
+    return _cachedStyles = List<LocalStyleRun>.unmodifiable(result);
   }
 
   void toggleStyle(int flag) {
@@ -80,6 +86,7 @@ class LocalRichNoteController extends TextEditingController {
         _flags[i] = remove ? (_flags[i] & ~flag) : (_flags[i] | flag);
       }
       _typingFlags = null;
+      _cachedStyles = null;
     }
     // Styling must not change the selection or reset an IME composing range.
     notifyListeners();
@@ -146,6 +153,7 @@ class LocalRichNoteController extends TextEditingController {
         List<int>.filled(inserted, inherit),
       );
       _unifyClusters(next.text, change.start, change.start + inserted);
+      _cachedStyles = null;
     } else if (old.selection != next.selection) {
       _typingFlags = null;
     }

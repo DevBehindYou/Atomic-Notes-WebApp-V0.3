@@ -392,12 +392,14 @@ final class LocalWorkspaceSearchIndex {
     required List<LocalNoteRecord> unfilteredVisible,
     required List<_IndexedNoteEntry> eligibleEntries,
     required Map<String, LocalNoteProjection> projections,
+    required Map<String, _IndexedNoteEntry> entriesById,
   })  : _unfilteredVisible =
             List<LocalNoteRecord>.unmodifiable(unfilteredVisible),
         _eligibleEntries =
             List<_IndexedNoteEntry>.unmodifiable(eligibleEntries),
         _projections =
-            Map<String, LocalNoteProjection>.unmodifiable(projections);
+            Map<String, LocalNoteProjection>.unmodifiable(projections),
+        _entriesById = Map<String, _IndexedNoteEntry>.unmodifiable(entriesById);
 
   factory LocalWorkspaceSearchIndex.empty({int snapshotRevision = 0}) =>
       LocalWorkspaceSearchIndex._(
@@ -405,19 +407,54 @@ final class LocalWorkspaceSearchIndex {
         unfilteredVisible: const <LocalNoteRecord>[],
         eligibleEntries: const <_IndexedNoteEntry>[],
         projections: const <String, LocalNoteProjection>{},
+        entriesById: const <String, _IndexedNoteEntry>{},
       );
+
+  static bool _canReuseEntry(LocalNoteRecord prev, LocalNoteRecord next) {
+    if (identical(prev, next)) return true;
+    if (!prev.matchesPrecondition(next) ||
+        prev.unsupported != next.unsupported ||
+        prev.title != next.title ||
+        prev.body != next.body ||
+        prev.items.length != next.items.length) {
+      return false;
+    }
+    for (var i = 0; i < prev.items.length; i++) {
+      if (prev.items[i] != next.items[i]) return false;
+    }
+    return true;
+  }
 
   factory LocalWorkspaceSearchIndex.fromSnapshot(
     LocalNotesSnapshot snapshot, {
     required int snapshotRevision,
+    LocalWorkspaceSearchIndex? previous,
   }) {
     final visible = List<LocalNoteRecord>.of(snapshot.visibleNotes)
       ..sort(compareLocalNotes);
     final eligible = <_IndexedNoteEntry>[];
     final projections = <String, LocalNoteProjection>{};
+    final entriesById = <String, _IndexedNoteEntry>{};
+    final prevEntries = previous?._entriesById;
     for (final record in visible) {
       // Never index deleted, locked, or unsupported records.
       if (!record.isEditable) continue;
+      final cached = prevEntries?[record.id];
+      if (cached != null && _canReuseEntry(cached.record, record)) {
+        final reused = identical(cached.record, record)
+            ? cached
+            : _IndexedNoteEntry(
+                record: record,
+                projection: cached.projection,
+                normalizedText: cached.normalizedText,
+                inlineTags: cached.inlineTags,
+                explicitTags: cached.explicitTags,
+              );
+        projections[record.id] = reused.projection;
+        entriesById[record.id] = reused;
+        eligible.add(reused);
+        continue;
+      }
       final projection = LocalNoteProjection.fromRecord(record);
       if (projection.isReadOnly) continue;
       projections[record.id] = projection;
@@ -433,21 +470,22 @@ final class LocalWorkspaceSearchIndex {
         ...fields,
         ...projection.tags,
       ];
-      eligible.add(
-        _IndexedNoteEntry(
-          record: record,
-          projection: projection,
-          normalizedText: normalizeLocalSearchText(textFields.join(' ')),
-          inlineTags: derivedTags,
-          explicitTags: Set<String>.unmodifiable(explicitTags),
-        ),
+      final entry = _IndexedNoteEntry(
+        record: record,
+        projection: projection,
+        normalizedText: normalizeLocalSearchText(textFields.join(' ')),
+        inlineTags: derivedTags,
+        explicitTags: Set<String>.unmodifiable(explicitTags),
       );
+      entriesById[record.id] = entry;
+      eligible.add(entry);
     }
     return LocalWorkspaceSearchIndex._(
       snapshotRevision: snapshotRevision,
       unfilteredVisible: visible,
       eligibleEntries: eligible,
       projections: projections,
+      entriesById: entriesById,
     );
   }
 
@@ -455,6 +493,10 @@ final class LocalWorkspaceSearchIndex {
   final List<LocalNoteRecord> _unfilteredVisible;
   final List<_IndexedNoteEntry> _eligibleEntries;
   final Map<String, LocalNoteProjection> _projections;
+  final Map<String, _IndexedNoteEntry> _entriesById;
+
+  /// Number of newly decoded notes in the last rebuild (for deterministic tests).
+  int get indexedEditableCount => _eligibleEntries.length;
 
   /// Returns the cached display projection for an editable record (never
   /// retains image payloads or raw rich JSON).
