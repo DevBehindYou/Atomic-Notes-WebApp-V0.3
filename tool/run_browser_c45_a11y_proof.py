@@ -110,47 +110,25 @@ IDB_INSTRUMENT_JS = """
   const origAdd = IDBObjectStore.prototype.add;
   const origDel = IDBObjectStore.prototype.delete;
   const origClr = IDBObjectStore.prototype.clear;
-  const origGetAll = IDBObjectStore.prototype.getAll;
-  const origGet = IDBObjectStore.prototype.get;
   IDBObjectStore.prototype.put = function(...args) { window.__c45IdbWrites++; return origPut.apply(this, args); };
   IDBObjectStore.prototype.add = function(...args) { window.__c45IdbWrites++; return origAdd.apply(this, args); };
   IDBObjectStore.prototype.delete = function(...args) { window.__c45IdbWrites++; return origDel.apply(this, args); };
   IDBObjectStore.prototype.clear = function(...args) { window.__c45IdbWrites++; return origClr.apply(this, args); };
-  const wrapRead = (orig) => function(...args) {
-    const req = orig.apply(this, args);
-    const delay = window.__c45ReadDelayMs || 0;
-    if (delay > 0 && req && !req.__c45Wrapped) {
-      req.__c45Wrapped = true;
-      let savedOnSuccess = null;
-      const listeners = [];
-      const origAddEv = req.addEventListener.bind(req);
-      req.addEventListener = (type, fn, opts) => {
-        if (type === 'success') {
-          listeners.push(fn);
-          return origAddEv('success', (ev) => setTimeout(() => fn.call(req, ev), delay), opts);
+  const desc = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+  if (desc && desc.set) {
+    Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {
+      configurable: true,
+      get() { return desc.get ? desc.get.call(this) : null; },
+      set(fn) {
+        if (typeof fn === 'function' && this.mode === 'readonly' && window.__c45ReadDelayMs > 0) {
+          const delay = window.__c45ReadDelayMs;
+          const self = this;
+          return desc.set.call(this, (ev) => setTimeout(() => fn.call(self, ev), delay));
         }
-        return origAddEv(type, fn, opts);
-      };
-      const desc = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'onsuccess');
-      if (desc && desc.set) {
-        Object.defineProperty(req, 'onsuccess', {
-          configurable: true,
-          get: () => savedOnSuccess,
-          set: (fn) => {
-            savedOnSuccess = fn;
-            if (typeof fn === 'function') {
-              desc.set.call(req, (ev) => setTimeout(() => fn.call(req, ev), delay));
-            } else {
-              desc.set.call(req, fn);
-            }
-          },
-        });
-      }
-    }
-    return req;
-  };
-  IDBObjectStore.prototype.getAll = wrapRead(origGetAll);
-  IDBObjectStore.prototype.get = wrapRead(origGet);
+        return desc.set.call(this, fn);
+      },
+    });
+  }
 })()
 """
 
@@ -618,7 +596,7 @@ def _run_proof() -> dict[str, object]:
             def handle(self):
                 try:
                     super().handle()
-                except ConnectionResetError:
+                except (ConnectionResetError, ConnectionAbortedError):
                     pass
 
             def log_message(self, *_):
@@ -810,7 +788,15 @@ def _run_proof() -> dict[str, object]:
                         and "locked-sentinel-body-c45" not in ax_all
                         and "secret-v3-c45" not in ax_all
                     )
-                    c43._require_tab(ws, "a11y mixed note", max_tabs=40)
+                    try:
+                        c43._require_tab(ws, "a11y mixed note", max_tabs=40)
+                    except RuntimeError as exc:
+                        dbg_nodes = [
+                            (_node_role(n), _node_name(n)[:120], _node_prop(n, "focusable"), _node_prop(n, "disabled"))
+                            for n in c43._ax_nodes(ws)
+                            if "a11y" in _node_name(n).lower() or "note" in _node_name(n).lower()
+                        ]
+                        raise RuntimeError(f"{exc}; dbg_nodes={dbg_nodes!r}") from exc
                     c43._key(ws, "End", "End", 35)
                     time.sleep(0.2)
                     end_focus = c43._focused_ax_name(ws).lower()
@@ -837,7 +823,15 @@ def _run_proof() -> dict[str, object]:
                     time.sleep(0.2)
 
                     # Open mixed note via keyboard and verify AX names & switch roles.
-                    c43._require_tab(ws, "a11y mixed note", max_tabs=40)
+                    try:
+                        c43._require_tab(ws, "a11y mixed note", max_tabs=40)
+                    except RuntimeError as exc:
+                        dbg_nodes = [
+                            (_node_role(n), _node_name(n)[:120], _node_prop(n, "focusable"), _node_prop(n, "disabled"))
+                            for n in c43._ax_nodes(ws)
+                            if "a11y" in _node_name(n).lower() or "note" in _node_name(n).lower()
+                        ]
+                        raise RuntimeError(f"{exc}; dbg_nodes={dbg_nodes!r}") from exc
                     c43._key(ws, "Enter", "Enter", 13)
                     editor_ax = c43._wait_ax(ws, ("edit mixed note", "move body up", "move text 2 up"))
 
