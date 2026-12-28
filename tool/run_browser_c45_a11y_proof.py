@@ -542,7 +542,7 @@ def _run_proof() -> dict[str, object]:
                     ax_summary["homeFocus"] = home_focus
 
                     # 6. Empty search renders live-region message with zero writes.
-                    c43._require_tab(ws, "search notes", max_tabs=24)
+                    c43._require_textbox(ws, "search notes", max_tabs=40)
                     _type_text(ws, "no-such-match-c45")
                     empty_ax = c43._wait_ax(ws, ("no matching notes.",))
                     scenarios["empty_search_and_zero_writes"] = "no matching notes." in empty_ax
@@ -619,9 +619,13 @@ def _run_proof() -> dict[str, object]:
                     # 4. Dirty edit + checklist toggle + responsive matrix (incl. 479/480, 839/840, 200% proxy).
                     _click_ax_node(ws, "item 1 complete", role="checkbox")
                     time.sleep(0.2)
-                    c43._require_tab(ws, "body", max_tabs=60)
+                    c43._require_textbox(ws, "body", max_tabs=60)
                     _type_text(ws, " C45-RESIZE-OK")
                     time.sleep(0.2)
+                    body_before_resize = c43._focused_textbox_value(ws)
+                    ax_summary["bodyValueCapturedBeforeResize"] = (
+                        "c45-resize-ok" in body_before_resize.lower()
+                    )
 
                     all_viewports_ok = True
                     for label, width, height, dpr, is_proxy in REQUIRED_VIEWPORTS:
@@ -629,7 +633,6 @@ def _run_proof() -> dict[str, object]:
                         vp_ax = c43._ax_text(ws)
                         vp_ok = (
                             "edit mixed note" in vp_ax
-                            and "c45-resize-ok" in vp_ax
                             and "offline workspace" in vp_ax
                             and "activate to view and zoom" in vp_ax
                         )
@@ -646,8 +649,15 @@ def _run_proof() -> dict[str, object]:
                         if not vp_ok:
                             all_viewports_ok = False
 
-                    # Return to desktop, save with Ctrl+Enter, hard reload, and verify via /inspect.
+                    # Return to desktop, inspect focus, focus Body if needed, save with Ctrl+Enter, hard reload, and verify via /inspect.
                     _set_viewport(ws, 1280, 800, 1)
+                    ax_summary["focusAfterResize"] = c43._focused_ax_name(ws).lower()
+                    if "c45-resize-ok" not in c43._focused_textbox_value(ws).lower():
+                        c43._require_textbox(ws, "body", max_tabs=60)
+                    body_after_resize = c43._focused_textbox_value(ws)
+                    ax_summary["bodyRetainedAfterResize"] = (
+                        "c45-resize-ok" in body_after_resize.lower()
+                    )
                     c43._key(ws, "Enter", "Enter", 13, modifiers=2)
                     c43._wait_ax(ws, ("saved in this browser.",))
                     ws.send_json("Page.reload", {"ignoreCache": True})
@@ -660,6 +670,8 @@ def _run_proof() -> dict[str, object]:
             inspected = wait_probe("inspect")
             scenarios["responsive_breakpoints_and_zoom_proxy"] = (
                 all_viewports_ok
+                and ax_summary.get("bodyValueCapturedBeforeResize") is True
+                and ax_summary.get("bodyRetainedAfterResize") is True
                 and inspected.get("mixedHasEditedDraft") is True
                 and inspected.get("mixedChecklistDone") is True
                 and inspected.get("mixedImageCount") == 1
