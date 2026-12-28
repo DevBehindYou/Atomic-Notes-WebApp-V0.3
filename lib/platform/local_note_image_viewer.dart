@@ -185,6 +185,12 @@ class _LocalNoteImageViewerState extends State<LocalNoteImageViewer> {
                   disabledForegroundColor: _disabled,
                   disabledBackgroundColor: Colors.transparent,
                   shape: const CircleBorder(),
+                ).copyWith(
+                  side: WidgetStateProperty.resolveWith<BorderSide?>(
+                    (states) => states.contains(WidgetState.focused)
+                        ? const BorderSide(color: _content, width: 2)
+                        : null,
+                  ),
                 ),
                 icon: Icon(icon, size: 22),
               ),
@@ -220,6 +226,34 @@ class _LocalNoteImageViewerState extends State<LocalNoteImageViewer> {
                   shape: const StadiumBorder(),
                   tapTargetSize: MaterialTapTargetSize.padded,
                   elevation: 0,
+                ).copyWith(
+                  backgroundColor: WidgetStateProperty.resolveWith<Color?>(
+                    (states) {
+                      if (states.contains(WidgetState.disabled)) {
+                        return _translucent;
+                      }
+                      if (states.contains(WidgetState.focused)) {
+                        return _backdrop;
+                      }
+                      return _content;
+                    },
+                  ),
+                  foregroundColor: WidgetStateProperty.resolveWith<Color?>(
+                    (states) {
+                      if (states.contains(WidgetState.disabled)) {
+                        return _disabled;
+                      }
+                      if (states.contains(WidgetState.focused)) {
+                        return _content;
+                      }
+                      return _backdrop;
+                    },
+                  ),
+                  side: WidgetStateProperty.resolveWith<BorderSide?>(
+                    (states) => states.contains(WidgetState.focused)
+                        ? const BorderSide(color: _content, width: 2)
+                        : null,
+                  ),
                 ),
                 child: ExcludeSemantics(
                   child: Text(
@@ -229,7 +263,6 @@ class _LocalNoteImageViewerState extends State<LocalNoteImageViewer> {
                     textScaler: MediaQuery.textScalerOf(context)
                         .clamp(maxScaleFactor: 1.5),
                     style: AppType.labelMono.copyWith(
-                      color: enabled ? _backdrop : _disabled,
                       fontFeatures: const <FontFeature>[
                         FontFeature.tabularFigures(),
                       ],
@@ -342,14 +375,23 @@ class _LocalNoteImageViewerState extends State<LocalNoteImageViewer> {
                   );
                 }
                 if (size == null) {
+                  final reduceMotion = MediaQuery.disableAnimationsOf(context);
                   return SizedBox(
                     width: fitted.width,
                     height: fitted.height,
-                    child: const Center(
-                      child: CircularProgressIndicator(
-                        semanticsLabel: 'Loading image',
-                        color: AppColors.signal,
-                      ),
+                    child: Center(
+                      child: reduceMotion
+                          ? Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                'Loading image…',
+                                style: AppType.bodySm.copyWith(color: _content),
+                              ),
+                            )
+                          : const CircularProgressIndicator(
+                              semanticsLabel: 'Loading image',
+                              color: _content,
+                            ),
                     ),
                   );
                 }

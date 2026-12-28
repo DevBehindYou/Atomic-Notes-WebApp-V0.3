@@ -744,6 +744,8 @@ void main() {
       120,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.ensureVisible(find.text('Newer durable edit'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Newer durable edit'));
     await tester.pumpAndSettle();
     await tester.enterText(
