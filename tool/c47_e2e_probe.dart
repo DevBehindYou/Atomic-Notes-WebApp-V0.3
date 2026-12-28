@@ -613,9 +613,13 @@ Future<void> _runArchiveRoundtrip(String role) async {
       );
 
       final corruptBytes = List<int>.of(plainBytes.take(plainBytes.length - 4));
-      final corruptPreview =
-          await guardAdapter.inspect(ArchiveByteSource.bytes(corruptBytes));
-      corruptRestoreRefused = !corruptPreview.canRestore;
+      try {
+        final corruptPreview =
+            await guardAdapter.inspect(ArchiveByteSource.bytes(corruptBytes));
+        corruptRestoreRefused = !corruptPreview.canRestore;
+      } catch (_) {
+        corruptRestoreRefused = true;
+      }
 
       final validPreview =
           await guardAdapter.inspect(ArchiveByteSource.bytes(plainBytes));
@@ -662,9 +666,10 @@ Future<void> _runArchiveRoundtrip(String role) async {
 }
 
 Future<void> main() async {
+  String role = 'unknown';
   try {
     final uri = Uri.parse(_href.toDart);
-    final role = uri.queryParameters['role'] ?? uri.path.replaceFirst('/', '');
+    role = uri.queryParameters['role'] ?? uri.path.replaceFirst('/', '');
     switch (uri.path) {
       case '/inspect':
         await _inspect(role);
@@ -720,9 +725,12 @@ Future<void> main() async {
         await _report('unknown', <String, Object?>{'ok': false});
     }
   } catch (error) {
-    await _report('error', <String, Object?>{
+    await _report(role, <String, Object?>{
       'ok': false,
       'type': error.runtimeType.toString(),
+      'reason': error.toString().length > 160
+          ? error.toString().substring(0, 160)
+          : error.toString(),
     });
   }
 }

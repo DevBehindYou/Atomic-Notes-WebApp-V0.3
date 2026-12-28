@@ -804,7 +804,9 @@ def _run_proof() -> dict[str, object]:
                     raise RuntimeError(f"probe {path}?role={role} timed out")
                 res = probe_results.get(role, {})
                 if res.get("ok") is not True:
-                    raise RuntimeError(f"probe {path}?role={role} failed: {res.get('type', 'unknown')}")
+                    raise RuntimeError(
+                        f"probe {path}?role={role} failed: {res.get('type', 'unknown')} ({res.get('reason', '')})"
+                    )
                 return res
             finally:
                 c43._stop_proc(proc)
@@ -822,7 +824,9 @@ def _run_proof() -> dict[str, object]:
                     raise RuntimeError(f"tab probe {path}?role={role} timed out")
                 res = probe_results.get(role, {})
                 if res.get("ok") is not True:
-                    raise RuntimeError(f"tab probe {path}?role={role} failed: {res.get('type', 'unknown')}")
+                    raise RuntimeError(
+                        f"tab probe {path}?role={role} failed: {res.get('type', 'unknown')} ({res.get('reason', '')})"
+                    )
                 return res
             finally:
                 if isinstance(tid, str) and tid:
@@ -940,10 +944,10 @@ def _run_proof() -> dict[str, object]:
                         c43._require_tab(ws, "c47 retry note", max_tabs=40)
                         c43._key(ws, "Enter", "Enter", 13)
                         c43._wait_ax(ws, ("edit mixed note", "#retry", "item 1 complete"))
-                        c45._click_ax_node(ws, "item 1 complete", role="checkbox")
-                        time.sleep(0.15)
                         c43._require_textbox(ws, "body", max_tabs=40)
                         ws.send_json("Input.insertText", {"text": " pending-retry"})
+                        c45._click_ax_node(ws, "item 1 complete", role="checkbox")
+                        time.sleep(0.15)
                         _eval(ws, "window.__c47FailPuts = 1")
                         c43._key(ws, "Enter", "Enter", 13, modifiers=2)
                         c43._wait_ax(ws, ("browser storage could not complete",))
@@ -958,7 +962,7 @@ def _run_proof() -> dict[str, object]:
                         assert observed == 1, f"expected 1 injected abort, got {observed!r}"
                         assert last_durable_intact, "durable state mutated during failed save"
                         # Draft remains in editor; retry Ctrl+Enter without editing again.
-                        c43._require_textbox(ws, "body", max_tabs=40)
+                        assert c45._click_ax_node(ws, "body", role="textbox")
                         body_kept = c43._focused_textbox_value(ws)
                         assert "pending-retry" in body_kept.lower()
                         c43._key(ws, "Enter", "Enter", 13, modifiers=2)
@@ -1010,9 +1014,11 @@ def _run_proof() -> dict[str, object]:
                         c43._wait_ax(ws_b, ("offline workspace", "c47 conflict note"))
 
                         # Both tabs open the same revision before either writes.
+                        ws_a.send_json("Page.bringToFront")
                         c43._require_tab(ws_a, "c47 conflict note", max_tabs=40)
                         c43._key(ws_a, "Enter", "Enter", 13)
                         c43._wait_ax(ws_a, ("edit mixed note", "#sync"))
+                        ws_b.send_json("Page.bringToFront")
                         c43._require_tab(ws_b, "c47 conflict note", max_tabs=40)
                         c43._key(ws_b, "Enter", "Enter", 13)
                         c43._wait_ax(ws_b, ("edit mixed note", "#sync"))
@@ -1035,6 +1041,7 @@ def _run_proof() -> dict[str, object]:
                         assert mid["recordCount"] == 1 and mid["hasTabAWins"] is True and mid["hasTabBStale"] is False
 
                         # Recover via Reload newer version.
+                        ws_b.send_json("Page.bringToFront")
                         c43._require_tab(ws_b, "reload newer version", max_tabs=40)
                         c43._key(ws_b, "Enter", "Enter", 13)
                         c43._wait_ax(ws_b, ("loaded newer version from this browser.",))
@@ -1090,9 +1097,11 @@ def _run_proof() -> dict[str, object]:
                         _set_vp(ws_b, 1280, 800)
                         c43._wait_ax(ws_b, ("offline workspace", "c47 conflict note"))
 
+                        ws_a.send_json("Page.bringToFront")
                         c43._require_tab(ws_a, "c47 conflict note", max_tabs=40)
                         c43._key(ws_a, "Enter", "Enter", 13)
                         c43._wait_ax(ws_a, ("edit mixed note", "#sync"))
+                        ws_b.send_json("Page.bringToFront")
                         c43._require_tab(ws_b, "c47 conflict note", max_tabs=40)
                         c43._key(ws_b, "Enter", "Enter", 13)
                         c43._wait_ax(ws_b, ("edit mixed note", "#sync"))
