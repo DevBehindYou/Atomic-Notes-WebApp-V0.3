@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 
 import '../database/note.dart' show NoteKind, newId;
@@ -950,6 +952,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   Widget _buildHeaderChrome({
     required bool showBack,
     required double availableWidth,
+    required bool compactHeight,
   }) {
     final busyLabel = _busyLabel ?? 'Syncing local storage operation';
     return Column(
@@ -959,6 +962,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
         _buildHeader(
           showBack: showBack,
           availableWidth: availableWidth,
+          compactHeight: compactHeight,
         ),
         const HairRule(color: AppColors.ink),
         if (_busy) _buildLocalBusyIndicator(context, busyLabel),
@@ -968,6 +972,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= _wideBreakpoint;
@@ -984,52 +989,14 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
             body: SafeArea(
               child: LayoutBuilder(
                 builder: (context, bodyConstraints) {
-                  final tightHeight = bodyConstraints.maxHeight < 260;
+                  final compactHeight = bodyConstraints.maxHeight < 220 ||
+                      (textScale > 1.25 &&
+                          bodyConstraints.maxHeight < 200 * textScale);
                   final headerChrome = _buildHeaderChrome(
                     showBack: showMobileEditor,
                     availableWidth: bodyConstraints.maxWidth,
+                    compactHeight: compactHeight,
                   );
-                  if (tightHeight) {
-                    return switch (_phase) {
-                      _LoadPhase.loading => SingleChildScrollView(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              headerChrome,
-                              _buildLoading(),
-                            ],
-                          ),
-                        ),
-                      _LoadPhase.unavailable => SingleChildScrollView(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              headerChrome,
-                              _buildUnavailable(),
-                            ],
-                          ),
-                        ),
-                      _LoadPhase.ready => isWide
-                          ? SingleChildScrollView(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  headerChrome,
-                                  SizedBox(
-                                    height: 260,
-                                    child: _buildWideBody(),
-                                  ),
-                                ],
-                              ),
-                            )
-                          : (showMobileEditor
-                              ? _buildEditorPane(
-                                  _activeEditor!,
-                                  embeddedHeader: headerChrome,
-                                )
-                              : _buildListPane(embeddedHeader: headerChrome)),
-                    };
-                  }
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
@@ -1039,9 +1006,17 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                           _LoadPhase.loading => _buildLoading(),
                           _LoadPhase.unavailable => _buildUnavailable(),
                           _LoadPhase.ready => isWide
-                              ? _buildWideBody()
+                              ? _buildWideBody(
+                                  availableHeight: bodyConstraints.maxHeight,
+                                  compactHeight: compactHeight,
+                                )
                               : (showMobileEditor
-                                  ? _buildEditorPane(_activeEditor!)
+                                  ? _buildEditorPane(
+                                      _activeEditor!,
+                                      availableHeight:
+                                          bodyConstraints.maxHeight,
+                                      compactHeight: compactHeight,
+                                    )
                                   : _buildListPane()),
                         },
                       ),
@@ -1059,9 +1034,11 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   Widget _buildHeader({
     required bool showBack,
     required double availableWidth,
+    required bool compactHeight,
   }) {
     final textScale = MediaQuery.textScalerOf(context).scale(1);
-    final compact = availableWidth < 480 ||
+    final compact = compactHeight ||
+        availableWidth < 480 ||
         (textScale > 1.25 && availableWidth < 360 * textScale);
     final stackActions =
         !compact && (availableWidth < 620 || availableWidth < 420 * textScale);
@@ -1123,22 +1100,31 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                     ),
                   ),
           ];
-    final heading = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        const MonoLabel('ATOMIC NOTES / LOCAL WEB'),
-        const SizedBox(height: 2),
-        Semantics(
-          header: true,
-          child: const EditorialHeading(
-            'Offline Workspace',
-            style: AppType.headlineMd,
-            maxLines: 1,
-          ),
-        ),
-      ],
-    );
+    final heading = compactHeight
+        ? Semantics(
+            header: true,
+            child: EditorialHeading(
+              'Offline Workspace',
+              style: AppType.labelMono.copyWith(color: AppColors.ink),
+              maxLines: 1,
+            ),
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const MonoLabel('ATOMIC NOTES / LOCAL WEB'),
+              const SizedBox(height: 2),
+              Semantics(
+                header: true,
+                child: const EditorialHeading(
+                  'Offline Workspace',
+                  style: AppType.headlineMd,
+                  maxLines: 1,
+                ),
+              ),
+            ],
+          );
     final titleRow = Row(
       children: <Widget>[
         if (showBack) ...<Widget>[
@@ -1170,9 +1156,9 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       ],
     );
     return Padding(
-      padding: const EdgeInsets.symmetric(
+      padding: EdgeInsets.symmetric(
         horizontal: AppSpace.md,
-        vertical: AppSpace.sm + 4,
+        vertical: compactHeight ? AppSpace.xs : AppSpace.sm + 4,
       ),
       child: stackActions && actions.isNotEmpty
           ? Column(
@@ -1317,7 +1303,10 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     );
   }
 
-  Widget _buildWideBody() {
+  Widget _buildWideBody({
+    double? availableHeight,
+    bool compactHeight = false,
+  }) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -1329,7 +1318,11 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
         Expanded(
           child: FocusTraversalGroup(
             child: _activeEditor != null
-                ? _buildEditorPane(_activeEditor!)
+                ? _buildEditorPane(
+                    _activeEditor!,
+                    availableHeight: availableHeight,
+                    compactHeight: compactHeight,
+                  )
                 : _buildEmptyEditorHint(),
           ),
         ),
@@ -1511,7 +1504,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     );
   }
 
-  Widget _buildListPane({Widget? embeddedHeader}) {
+  Widget _buildListPane() {
     final visible = _visibleListNotes;
     final filtered = _searchResult.hasActiveCriteria;
     return Shortcuts(
@@ -1527,8 +1520,6 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
         child: CustomScrollView(
           controller: _listScrollController,
           slivers: <Widget>[
-            if (embeddedHeader != null)
-              SliverToBoxAdapter(child: embeddedHeader),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpace.md,
@@ -1743,12 +1734,17 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     );
   }
 
-  Widget _buildEditorPane(_EditorSession session, {Widget? embeddedHeader}) {
+  Widget _buildEditorPane(
+    _EditorSession session, {
+    double? availableHeight,
+    bool compactHeight = false,
+  }) {
     return _LocalNoteEditor(
       key: session.editorKey,
       session: session,
       busy: _busy,
-      embeddedHeader: embeddedHeader,
+      availableHeight: availableHeight,
+      compactHeight: compactHeight,
       isDialogOpen: () => _dialogOpen,
       setDialogOpen: (open) => _dialogOpen = open,
       onMediaBusyChanged: (busy) {
@@ -1964,7 +1960,8 @@ class _LocalNoteEditor extends StatefulWidget {
   const _LocalNoteEditor({
     required this.session,
     required this.busy,
-    this.embeddedHeader,
+    this.availableHeight,
+    this.compactHeight = false,
     required this.isDialogOpen,
     required this.setDialogOpen,
     required this.onMediaBusyChanged,
@@ -1980,7 +1977,8 @@ class _LocalNoteEditor extends StatefulWidget {
 
   final _EditorSession session;
   final bool busy;
-  final Widget? embeddedHeader;
+  final double? availableHeight;
+  final bool compactHeight;
   final bool Function() isDialogOpen;
   final ValueChanged<bool> setDialogOpen;
   final ValueChanged<bool> onMediaBusyChanged;
@@ -2044,6 +2042,10 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   String? _tagError;
   String? _mediaStatus;
   bool _isConflict = false;
+  double? _lastInsetBottom;
+  double? _lastTextScale;
+  Size? _lastViewSize;
+  bool _caretCheckScheduled = false;
 
   final FocusNode _editorScopeFocus = FocusNode(debugLabel: 'c43-editor-scope');
   final FocusNode _titleFocus = FocusNode(debugLabel: 'c41-editor-title');
@@ -2057,6 +2059,109 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       FocusNode(debugLabel: 'c41-editor-save-copy');
   final FocusNode _addImageButtonFocus =
       FocusNode(debugLabel: 'c43-editor-add-image');
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final insetBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final viewSize = MediaQuery.sizeOf(context);
+    if (_lastInsetBottom != null &&
+        (_lastInsetBottom != insetBottom ||
+            _lastTextScale != textScale ||
+            _lastViewSize != viewSize)) {
+      _scheduleCaretVisibilityCheck();
+    }
+    _lastInsetBottom = insetBottom;
+    _lastTextScale = textScale;
+    _lastViewSize = viewSize;
+  }
+
+  @override
+  void didUpdateWidget(covariant _LocalNoteEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.availableHeight != widget.availableHeight ||
+        oldWidget.compactHeight != widget.compactHeight) {
+      _scheduleCaretVisibilityCheck();
+    }
+  }
+
+  void _scheduleCaretVisibilityCheck() {
+    if (_caretCheckScheduled || !mounted || widget.isDialogOpen()) return;
+    _caretCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _caretCheckScheduled = false;
+      _ensureActiveCaretVisible();
+    });
+  }
+
+  FocusNode? _findFocusedEditableNode() {
+    if (_titleFocus.hasPrimaryFocus) return _titleFocus;
+    if (_tagInputFocus.hasPrimaryFocus) return _tagInputFocus;
+    for (final block in _blocks) {
+      final node = block.focusNode;
+      if (node != null && node.hasPrimaryFocus) return node;
+    }
+    return null;
+  }
+
+  EditableTextState? _findEditableTextState(BuildContext root) {
+    final ancestor = root.findAncestorStateOfType<EditableTextState>();
+    if (ancestor != null) return ancestor;
+    EditableTextState? hit;
+    void visit(Element element) {
+      if (hit != null) return;
+      if (element is StatefulElement && element.state is EditableTextState) {
+        hit = element.state as EditableTextState;
+        return;
+      }
+      element.visitChildren(visit);
+    }
+
+    root.visitChildElements(visit);
+    return hit;
+  }
+
+  void _ensureActiveCaretVisible() {
+    if (!mounted || widget.isDialogOpen()) return;
+    final focused = _findFocusedEditableNode();
+    if (focused == null || !focused.hasPrimaryFocus) return;
+    final ctx = focused.context;
+    if (ctx == null || !ctx.mounted) return;
+    final editable = _findEditableTextState(ctx);
+    if (editable == null) return;
+    final sel = editable.textEditingValue.selection;
+    if (!sel.isValid) return;
+    final render = editable.renderEditable;
+    if (!render.attached || !render.hasSize) return;
+    final caret = render.getLocalRectForCaret(sel.extent);
+    final media = MediaQuery.of(context);
+    var visible = Rect.fromLTWH(
+      0,
+      0,
+      media.size.width,
+      math.max(0.0, media.size.height - media.viewInsets.bottom),
+    );
+    RenderObject? node = render.parent;
+    while (node != null) {
+      if (node is RenderAbstractViewport && node is RenderBox) {
+        final box = node as RenderBox;
+        if (box.hasSize) {
+          visible =
+              visible.intersect(box.localToGlobal(Offset.zero) & box.size);
+        }
+      }
+      node = node.parent;
+    }
+    if (visible.isEmpty) return;
+    final inflated = caret.inflate(6);
+    final target = inflated.height <= visible.height ? inflated : caret;
+    final globalTop = render.localToGlobal(target.topCenter);
+    final globalBottom = render.localToGlobal(target.bottomCenter);
+    // Preserve user scroll position when the caret is already inside visible bounds.
+    if (visible.contains(globalTop) && visible.contains(globalBottom)) return;
+    render.showOnScreen(rect: target, duration: Duration.zero);
+  }
 
   @override
   void initState() {
@@ -3731,24 +3836,9 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                   ],
                 ),
               );
-              final header = widget.embeddedHeader;
-              if (header == null) {
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.all(AppSpace.md),
-                  child: editorContent,
-                );
-              }
               return SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    header,
-                    Padding(
-                      padding: const EdgeInsets.all(AppSpace.md),
-                      child: editorContent,
-                    ),
-                  ],
-                ),
+                padding: const EdgeInsets.all(AppSpace.md),
+                child: editorContent,
               );
             },
           ),

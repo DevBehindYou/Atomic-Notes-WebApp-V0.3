@@ -9,6 +9,7 @@ import 'package:atomic_notes_webapp/platform/local_notes_store.dart';
 import 'package:atomic_notes_webapp/platform/local_workspace_view.dart';
 import 'package:atomic_notes_webapp/theme/app_tokens.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -22,10 +23,12 @@ final class _A11yFakeStore implements LocalNotesStore {
   _A11yFakeStore(
     List<LocalNoteRecord> seed, {
     this.failUpdateWith,
+    this.allowWrites = false,
   }) : records = List<LocalNoteRecord>.of(seed);
 
   final List<LocalNoteRecord> records;
   final LocalStoreFailure? failUpdateWith;
+  final bool allowWrites;
   int writeCalls = 0;
   Completer<LocalNotesSnapshot>? readGate;
   Completer<LocalNotesSnapshot>? updateGate;
@@ -40,13 +43,33 @@ final class _A11yFakeStore implements LocalNotesStore {
       nextReadError = null;
       throw LocalStoreException(err);
     }
-    return LocalNotesSnapshot(records);
+    return LocalNotesSnapshot(List<LocalNoteRecord>.of(records));
   }
 
   @override
   Future<LocalNotesSnapshot> createNote(LocalNoteDraft draft) async {
     writeCalls++;
-    throw const LocalStoreException(LocalStoreFailure.storageError);
+    if (!allowWrites) {
+      throw const LocalStoreException(LocalStoreFailure.storageError);
+    }
+    const ts = '2026-12-28T12:00:00.000Z';
+    final created = LocalNoteRecord(
+      id: 'created-$writeCalls',
+      kind: draft.kind,
+      title: draft.title,
+      body: draft.body,
+      items: List<LocalTodoItem>.of(draft.items),
+      pinned: draft.pinned,
+      important: draft.important,
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+      locked: false,
+      unsupported: false,
+      contentSig: 'sig-created-$writeCalls',
+    );
+    records.insert(0, created);
+    return LocalNotesSnapshot(List<LocalNoteRecord>.of(records));
   }
 
   @override
@@ -58,7 +81,29 @@ final class _A11yFakeStore implements LocalNotesStore {
     if (updateGate != null) {
       return await updateGate!.future;
     }
-    throw LocalStoreException(failUpdateWith ?? LocalStoreFailure.conflict);
+    if (!allowWrites) {
+      throw LocalStoreException(failUpdateWith ?? LocalStoreFailure.conflict);
+    }
+    final idx = records.indexWhere((r) => r.id == expected.id);
+    if (idx < 0 || records[idx].contentSig != expected.contentSig) {
+      throw const LocalStoreException(LocalStoreFailure.conflict);
+    }
+    records[idx] = LocalNoteRecord(
+      id: expected.id,
+      kind: draft.kind,
+      title: draft.title,
+      body: draft.body,
+      items: List<LocalTodoItem>.of(draft.items),
+      pinned: draft.pinned,
+      important: draft.important,
+      deleted: expected.deleted,
+      createdAt: expected.createdAt,
+      updatedAt: '2026-12-28T12:01:00.000Z',
+      locked: false,
+      unsupported: false,
+      contentSig: 'sig-updated-$writeCalls',
+    );
+    return LocalNotesSnapshot(List<LocalNoteRecord>.of(records));
   }
 
   @override
@@ -661,10 +706,42 @@ void main() {
 
       await tester.ensureVisible(bodyAfter);
       await tester.pumpAndSettle();
+      final editorViewportBox = find
+          .ancestor(
+            of: bodyAfter,
+            matching: find.byType(SingleChildScrollView),
+          )
+          .evaluate()
+          .first
+          .findRenderObject()! as RenderBox;
+      final editorViewport = (editorViewportBox.localToGlobal(Offset.zero) &
+              editorViewportBox.size)
+          .intersect(Rect.fromLTWH(0, 0, 640, 360 - inset));
+      final bodyRect = tester.getRect(bodyAfter);
+      final visibleBody = bodyRect.intersect(editorViewport);
       expect(
-        bodyAfter.hitTestable(),
-        findsOneWidget,
-        reason: 'Body input not hit-testable at inset=$inset',
+        visibleBody.height,
+        greaterThanOrEqualTo(48),
+        reason: 'Body visible slice too small at inset=$inset: $visibleBody',
+      );
+      final hitResult = tester.hitTestOnBinding(visibleBody.center);
+      final bodyRender = tester.renderObject(bodyAfter);
+      final bodyHit = hitResult.path.any((entry) {
+        if (entry.target == bodyRender) return true;
+        if (entry.target is RenderObject) {
+          var ro = entry.target as RenderObject;
+          while (ro.parent != null) {
+            ro = ro.parent!;
+            if (ro == bodyRender) return true;
+          }
+        }
+        return false;
+      });
+      expect(
+        bodyHit,
+        isTrue,
+        reason:
+            'Body input not hit-testable inside $editorViewport at inset=$inset',
       );
 
       // Verify Back and Save stay reachable via scrolling.
@@ -970,5 +1047,353 @@ void main() {
     } finally {
       semHandle.dispose();
     }
+  });
+
+  ({
+    Offset caretCenter,
+    Rect viewport,
+    bool hasPrimaryFocus,
+    TextEditingValue value
+  }) inspectCaretBeforeRecovery(
+    WidgetTester tester,
+    Finder bodyFinder,
+    double viewportWidth,
+    double usableHeight,
+  ) {
+    final tf = tester.widget<TextField>(bodyFinder);
+    final edit = tester.state<EditableTextState>(
+      find.descendant(of: bodyFinder, matching: find.byType(EditableText)),
+    );
+    final RenderEditable render = edit.renderEditable;
+    final caretCenter = render.localToGlobal(
+      render.getLocalRectForCaret(tf.controller!.selection.extent).center,
+    );
+    var bound = Rect.fromLTWH(0, 0, viewportWidth, usableHeight);
+    for (final scroll in find
+        .ancestor(of: bodyFinder, matching: find.byType(SingleChildScrollView))
+        .evaluate()) {
+      final box = scroll.findRenderObject()! as RenderBox;
+      bound = bound.intersect(box.localToGlobal(Offset.zero) & box.size);
+    }
+    return (
+      caretCenter: caretCenter,
+      viewport: bound,
+      hasPrimaryFocus: tf.focusNode!.hasPrimaryFocus,
+      value: tf.controller!.value,
+    );
+  }
+
+  for (final noteKind in <String>['new', 'mixed']) {
+    for (final scale in <double>[1.0, 2.0]) {
+      testWidgets(
+          '260/259 fixed-width 1024px transition preserves focus, selection, composing, caret, and direct typing ($noteKind @$scale x)',
+          (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetViewInsets);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        final store = _A11yFakeStore(_seedMixed(), allowWrites: true);
+        await tester.pumpWidget(
+          LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+        );
+        await tester.pumpAndSettle();
+
+        if (noteKind == 'new') {
+          await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+          await tester.pumpAndSettle();
+        } else {
+          await tester.tap(find.widgetWithText(FilterChip, 'Pinned'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+          await tester.pumpAndSettle();
+        }
+
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        tester.view.physicalSize = const Size(1024, 800);
+        await tester.pumpAndSettle();
+
+        final body = find.widgetWithText(TextField, 'Body');
+        await tester.ensureVisible(body);
+        await tester.tap(body);
+        await tester.pumpAndSettle();
+        final ctrl = tester.widget<TextField>(body).controller!;
+        final focusBefore = tester.widget<TextField>(body).focusNode!;
+        ctrl.value = const TextEditingValue(
+          text: 'synthetic',
+          selection: TextSelection.collapsed(offset: 9),
+          composing: TextRange(start: 4, end: 9),
+        );
+        await tester.pumpAndSettle();
+
+        for (final h in <double>[800, 500, 260, 259, 150, 500, 800]) {
+          tester.view.physicalSize = Size(1024, h);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final bodyNow = find.widgetWithText(TextField, 'Body');
+          final snap = inspectCaretBeforeRecovery(tester, bodyNow, 1024, h);
+          expect(
+            tester.widget<TextField>(bodyNow).focusNode,
+            same(focusBefore),
+          );
+          expect(
+            snap.hasPrimaryFocus,
+            isTrue,
+            reason: 'Focus lost at 1024x$h ($noteKind @$scale x)',
+          );
+          expect(
+            snap.value.text,
+            'synthetic',
+            reason: 'Draft lost at 1024x$h',
+          );
+          expect(
+            snap.value.selection,
+            const TextSelection.collapsed(offset: 9),
+            reason: 'Selection lost at 1024x$h',
+          );
+          expect(
+            snap.value.composing,
+            const TextRange(start: 4, end: 9),
+            reason: 'Composing range lost at 1024x$h',
+          );
+          expect(
+            snap.viewport.contains(snap.caretCenter),
+            isTrue,
+            reason:
+                'Caret ${snap.caretCenter} outside ${snap.viewport} at 1024x$h ($noteKind @$scale x)',
+          );
+          if (noteKind == 'mixed') {
+            expect(find.textContaining('IMAGE 1 OF 3'), findsOneWidget);
+            expect(
+              tester.widget<Checkbox>(find.byType(Checkbox).first).value,
+              isFalse,
+            );
+            expect(
+              tester
+                  .widget<FilterChip>(find.widgetWithText(FilterChip, 'Pinned'))
+                  .selected,
+              isTrue,
+            );
+          }
+        }
+
+        // Type another character without clicking or tabbing into Body.
+        final currentVal = tester.widget<TextField>(body).controller!.value;
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: '${currentVal.text}!',
+            selection:
+                TextSelection.collapsed(offset: currentVal.text.length + 1),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(body).controller!.text,
+          'synthetic!',
+        );
+
+        // Save via Ctrl+Enter and reload fresh widget tree to confirm persistence.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        expect(store.writeCalls, 1);
+
+        await tester.pumpWidget(
+          LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+        );
+        await tester.pumpAndSettle();
+        final persisted = store.records.firstWhere(
+          (r) => noteKind == 'new' ? r.id == 'created-1' : r.id == 'mixed-1',
+        );
+        expect(persisted.body, contains('synthetic!'));
+      });
+    }
+  }
+
+  for (final noteKind in <String>['new', 'mixed']) {
+    for (final scale in <double>[1.0, 2.0]) {
+      for (final mode in <String>['insets', 'resize']) {
+        for (final size in <Size>[
+          const Size(640, 360),
+          const Size(1024, 360)
+        ]) {
+          testWidgets(
+              'keyboard open/dismiss keeps caret visible and actions reachable ($noteKind @$scale x $mode ${size.width.toInt()}x${size.height.toInt()})',
+              (tester) async {
+            tester.view.devicePixelRatio = 1.0;
+            tester.view.physicalSize = const Size(1280, 800);
+            addTearDown(tester.view.resetDevicePixelRatio);
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(tester.view.resetViewInsets);
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+
+            final store = _A11yFakeStore(_seedMixed(), allowWrites: true);
+            await tester.pumpWidget(
+              LocalWorkspaceApp(
+                key: UniqueKey(),
+                storeFactory: () async => store,
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            if (noteKind == 'new') {
+              await tester
+                  .tap(find.widgetWithText(ElevatedButton, 'Text note'));
+            } else {
+              await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+            }
+            await tester.pumpAndSettle();
+
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+
+            final body = find.widgetWithText(TextField, 'Body');
+            await tester.ensureVisible(body);
+            await tester.tap(body);
+            await tester.pumpAndSettle();
+            final ctrl = tester.widget<TextField>(body).controller!;
+            ctrl.value = const TextEditingValue(
+              text: 'editing',
+              selection: TextSelection.collapsed(offset: 7),
+            );
+            await tester.pumpAndSettle();
+            await tester.ensureVisible(body);
+            await tester.pumpAndSettle();
+
+            for (final inset in <double>[
+              0,
+              100,
+              101,
+              210,
+              222,
+              230,
+              101,
+              100,
+              0
+            ]) {
+              if (mode == 'insets') {
+                tester.view.viewInsets = FakeViewPadding(bottom: inset);
+              } else {
+                tester.view.physicalSize =
+                    Size(size.width, size.height - inset);
+              }
+              await tester.pumpAndSettle();
+              await tester.pump(const Duration(milliseconds: 500));
+              await tester.pumpAndSettle();
+              expect(tester.takeException(), isNull);
+              final snap = inspectCaretBeforeRecovery(
+                tester,
+                body,
+                size.width,
+                size.height - inset,
+              );
+              expect(snap.hasPrimaryFocus, isTrue);
+              expect(snap.value.text, 'editing');
+              expect(
+                snap.value.selection,
+                const TextSelection.collapsed(offset: 7),
+              );
+              expect(
+                snap.viewport.contains(snap.caretCenter),
+                isTrue,
+                reason:
+                    'Caret ${snap.caretCenter} outside ${snap.viewport} ($noteKind @$scale x $mode $size inset=$inset)',
+              );
+            }
+
+            // Append without clicking/tabbing, then verify Back & Save reachability.
+            tester.testTextInput.updateEditingValue(
+              const TextEditingValue(
+                text: 'editing!',
+                selection: TextSelection.collapsed(offset: 8),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.widget<TextField>(body).controller!.text, 'editing!');
+            final saveBtn = find.widgetWithText(ElevatedButton, 'Save');
+            await tester.ensureVisible(saveBtn);
+            await tester.pumpAndSettle();
+            expect(saveBtn.hitTestable(), findsOneWidget);
+            if (size.width < 840) {
+              final backBtn = find.byTooltip('Back to notes');
+              await tester.ensureVisible(backBtn);
+              await tester.pumpAndSettle();
+              expect(backBtn.hitTestable(), findsOneWidget);
+            }
+            await tester.tap(saveBtn);
+            await tester.pumpAndSettle();
+            final saved = store.records.firstWhere(
+              (r) =>
+                  noteKind == 'new' ? r.id == 'created-1' : r.id == 'mixed-1',
+            );
+            expect(saved.body, contains('editing!'));
+          });
+        }
+      }
+    }
+  }
+
+  testWidgets(
+      'transition preserves user scroll offset when caret stays visible and does not steal focus from Search or dialog',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final store = _A11yFakeStore(_seedMixed());
+    await tester.pumpWidget(
+      LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    // Open mixed note and keep focus in Search notes across 800 -> 259 -> 800.
+    await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+    await tester.pumpAndSettle();
+    final searchField = find.widgetWithText(TextField, 'Search notes');
+    await tester.tap(searchField);
+    await tester.pumpAndSettle();
+    final searchFocus = tester.widget<TextField>(searchField).focusNode!;
+    expect(searchFocus.hasPrimaryFocus, isTrue);
+
+    tester.view.physicalSize = const Size(1024, 259);
+    await tester.pumpAndSettle();
+    expect(searchFocus.hasPrimaryFocus, isTrue);
+    tester.view.physicalSize = const Size(1024, 800);
+    await tester.pumpAndSettle();
+    expect(searchFocus.hasPrimaryFocus, isTrue);
+
+    // Focus Body, scroll slightly while keeping caret visible, resize 800 -> 720, assert scroll unchanged.
+    final body = find.widgetWithText(TextField, 'Body');
+    await tester.tap(body);
+    await tester.pumpAndSettle();
+    final scroll = tester.state<ScrollableState>(
+      find.ancestor(of: body, matching: find.byType(Scrollable)).first,
+    );
+    scroll.position.jumpTo(40);
+    await tester.pumpAndSettle();
+    final offsetBefore = scroll.position.pixels;
+    tester.view.physicalSize = const Size(1024, 720);
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, offsetBefore);
+
+    // Open Delete dialog and resize 720 -> 259 -> 800: focus stays inside dialog.
+    await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Delete'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(1024, 259);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete note?'), findsOneWidget);
+    expect(tester.widget<TextField>(body).focusNode!.hasPrimaryFocus, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete note?'), findsNothing);
+    expect(store.writeCalls, 0);
   });
 }

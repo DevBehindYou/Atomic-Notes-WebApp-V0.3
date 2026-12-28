@@ -82,6 +82,8 @@ REQUIRED_VIEWPORTS = (
     ("640x400_zoom200_proxy", 640, 400, 2, True),
 )
 
+REQUIRED_HEIGHT_BOUNDARIES = (800, 500, 260, 259, 150, 500, 800)
+
 REQUIRED_PERSISTENCE_BOOLS = (
     "mixedHasEditedDraft",
     "mixedChecklistDone",
@@ -331,11 +333,84 @@ def verify_report(
         overflow = entry.get("horizontalOverflowPx")
         if not _is_int(overflow) or overflow != 0:
             raise ValueError(f"viewport horizontalOverflowPx must be 0 for {label}, got {overflow!r}")
-        if not isinstance(entry.get("focusBeforeRefocus"), str):
-            raise ValueError(f"viewport focusBeforeRefocus must be a string for {label}")
+        focus_before = entry.get("focusBeforeRefocus")
+        if not isinstance(focus_before, str) or focus_before.strip().lower() != "body":
+            raise ValueError(
+                f"viewport focusBeforeRefocus must be 'body' for {label}, got {focus_before!r}"
+            )
+        if entry.get("caretVisibleInViewport") is not True:
+            raise ValueError(
+                f"viewport caretVisibleInViewport must be true for {label}, got {entry.get('caretVisibleInViewport')!r}"
+            )
+        sel = entry.get("selectionBeforeRefocus")
+        if (
+            not isinstance(sel, list)
+            or len(sel) != 2
+            or not all(_is_int(x) and x >= 0 for x in sel)
+        ):
+            raise ValueError(
+                f"viewport selectionBeforeRefocus must be 2 non-negative ints for {label}, got {sel!r}"
+            )
     if seen_labels != set(expected_map):
         missing = sorted(set(expected_map) - seen_labels)
         raise ValueError(f"missing viewport entries: {missing}")
+
+    boundaries = report.get("heightBoundaryMatrix")
+    if not isinstance(boundaries, list) or len(boundaries) != len(REQUIRED_HEIGHT_BOUNDARIES):
+        raise ValueError(
+            f"heightBoundaryMatrix must contain {len(REQUIRED_HEIGHT_BOUNDARIES)} entries"
+        )
+    for entry, exp_h in zip(boundaries, REQUIRED_HEIGHT_BOUNDARIES):
+        if not isinstance(entry, dict):
+            raise ValueError("heightBoundaryMatrix entry must be an object")
+        if not _is_int(entry.get("width")) or entry.get("width") != 1024:
+            raise ValueError(f"heightBoundaryMatrix width must be 1024, got {entry.get('width')!r}")
+        if not _is_int(entry.get("height")) or entry.get("height") != exp_h:
+            raise ValueError(
+                f"heightBoundaryMatrix height mismatch: expected {exp_h}, got {entry.get('height')!r}"
+            )
+        active_tag = entry.get("activeTag")
+        if not isinstance(active_tag, str) or active_tag.upper() not in ("TEXTAREA", "INPUT"):
+            raise ValueError(
+                f"heightBoundaryMatrix activeTag must be TEXTAREA/INPUT at {exp_h}, got {active_tag!r}"
+            )
+        focus_b = entry.get("focusBeforeRefocus")
+        if not isinstance(focus_b, str) or focus_b.strip().lower() != "body":
+            raise ValueError(
+                f"heightBoundaryMatrix focusBeforeRefocus must be 'body' at {exp_h}, got {focus_b!r}"
+            )
+        sel_b = entry.get("selection")
+        if (
+            not isinstance(sel_b, list)
+            or len(sel_b) != 2
+            or not all(_is_int(x) and x >= 0 for x in sel_b)
+        ):
+            raise ValueError(
+                f"heightBoundaryMatrix selection must be 2 non-negative ints at {exp_h}, got {sel_b!r}"
+            )
+        if entry.get("caretVisibleInViewport") is not True:
+            raise ValueError(
+                f"heightBoundaryMatrix caretVisibleInViewport must be true at {exp_h}"
+            )
+        ov_b = entry.get("horizontalOverflowPx")
+        if not _is_int(ov_b) or ov_b != 0:
+            raise ValueError(
+                f"heightBoundaryMatrix horizontalOverflowPx must be 0 at {exp_h}, got {ov_b!r}"
+            )
+        vp_top = entry.get("viewportTopPx")
+        vp_bottom = entry.get("viewportBottomPx")
+        if (
+            not isinstance(vp_top, (int, float))
+            or isinstance(vp_top, bool)
+            or not isinstance(vp_bottom, (int, float))
+            or isinstance(vp_bottom, bool)
+            or vp_top < 0
+            or vp_bottom <= vp_top
+            or vp_bottom > exp_h + 1
+        ):
+            raise ValueError(
+                f"heightBoundaryMatrix invalid viewport bounds at {exp_h}: top={vp_top!r}, bottom={vp_bottom!r}"
+            )
 
     ax = report.get("axSummary")
     if not isinstance(ax, dict):
@@ -352,6 +427,8 @@ def verify_report(
         "bodyValueCapturedBeforeResize",
         "bodyRetainedAfterResize",
         "bodySelectionPreservedAfterResize",
+        "fixedWidth260To259Passed",
+        "postResizeTypedCharPersisted",
         "activeQueryPreservedDuringResize",
         "searchAndViewDigestUnchanged",
         "reducedMotionQueryMatches",
@@ -360,8 +437,9 @@ def verify_report(
     ):
         if ax.get(bool_key) is not True:
             raise ValueError(f"axSummary.{bool_key} must be true, got {ax.get(bool_key)!r}")
-    if ax.get("pinnedSwitchChecked") not in ("true", True):
-        raise ValueError(f"axSummary.pinnedSwitchChecked invalid: {ax.get('pinnedSwitchChecked')!r}")
+    pinned_checked = ax.get("pinnedSwitchChecked")
+    if pinned_checked is not True and pinned_checked != "true":
+        raise ValueError(f"axSummary.pinnedSwitchChecked invalid: {pinned_checked!r}")
     if not _is_int(ax.get("imageButtonCount")) or ax.get("imageButtonCount") != 1:
         raise ValueError(f"axSummary.imageButtonCount must be 1, got {ax.get('imageButtonCount')!r}")
     if not _is_int(ax.get("searchAndViewWriteCount")) or ax.get("searchAndViewWriteCount") != 0:
@@ -378,8 +456,11 @@ def verify_report(
     _require_str_contains(ax, "endFocus", "a11y checklist note")
     _require_str_contains(ax, "homeFocus", "a11y mixed note")
     _require_str_contains(ax, "focusAfterViewer", "activate to view and zoom")
-    if not isinstance(ax.get("focusBeforeRefocusAfterResize"), str):
-        raise ValueError("axSummary.focusBeforeRefocusAfterResize must be a string")
+    focus_after_resize = ax.get("focusBeforeRefocusAfterResize")
+    if not isinstance(focus_after_resize, str) or focus_after_resize.strip().lower() != "body":
+        raise ValueError(
+            f"axSummary.focusBeforeRefocusAfterResize must be 'body', got {focus_after_resize!r}"
+        )
 
     persistence = report.get("persistenceSummary")
     if not isinstance(persistence, dict):
@@ -527,6 +608,151 @@ def _set_viewport(ws: c43._CdpWs, width: int, height: int, dpr: int = 1) -> None
     )
 
 
+def _editor_viewport_metrics(
+    ws: c43._CdpWs,
+    *,
+    expected_selection: list[int] | None,
+) -> dict[str, object]:
+    """Read active editor focus, selection, caret band, and real scroll viewport before any recovery."""
+    active = _eval_value(
+        ws,
+        """(() => {
+          const el = document.activeElement;
+          const vw = window.innerWidth;
+          const vh = Math.min(
+            window.innerHeight,
+            window.visualViewport ? window.visualViewport.height : window.innerHeight,
+          );
+          if (!el) return { tag: '', vw, vh, sel: null, rect: null, lineH: 0, caretY: null, caretTop: null, caretBot: null };
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          const sel = typeof el.selectionStart === 'number' ? [el.selectionStart, el.selectionEnd] : null;
+          let lineH = parseFloat(cs.lineHeight);
+          if (!Number.isFinite(lineH) || lineH <= 0) {
+            const fs = parseFloat(cs.fontSize);
+            lineH = (Number.isFinite(fs) && fs > 0 ? fs : 16) * 1.4;
+          }
+          let caretTop = r.top;
+          let caretBot = r.bottom;
+          if (sel && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
+            const padTop = parseFloat(cs.paddingTop) || 0;
+            const before = (el.value || '').slice(0, sel[1]);
+            const lines = before.split('\\n');
+            const lineIdx = Math.max(0, lines.length - 1);
+            const rawTop = r.top + padTop + lineIdx * lineH - (el.scrollTop || 0);
+            const rawBot = rawTop + lineH;
+            caretTop = Math.max(r.top, rawTop);
+            caretBot = Math.min(r.bottom, Math.max(rawBot, caretTop + 1));
+            if (caretBot <= caretTop) {
+              caretTop = r.top;
+              caretBot = Math.min(r.bottom, r.top + lineH);
+            }
+          }
+          return {
+            tag: (el.tagName || '').toUpperCase(),
+            vw,
+            vh,
+            sel,
+            rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height },
+            lineH,
+            caretTop,
+            caretBot,
+          };
+        })()""",
+    )
+    if not isinstance(active, dict):
+        active = {}
+    vh = float(active.get("vh") or 0.0)
+    vw = float(active.get("vw") or 0.0)
+    vp_top = 0.0
+    vp_bottom = vh
+    vp_left = 0.0
+    vp_right = vw
+
+    # Intersect with the real enclosing scrollable <flt-semantics> ancestor of the Body AX node.
+    body_node = _find_ax_node(ws, "body", role="textbox")
+    if body_node and isinstance(body_node.get("backendDOMNodeId"), int):
+        resolved = ws.send_json(
+            "DOM.resolveNode",
+            {"backendNodeId": body_node["backendDOMNodeId"]},
+        )
+        obj_id = resolved.get("result", {}).get("object", {}).get("objectId")
+        if isinstance(obj_id, str) and obj_id:
+            anc = ws.send_json(
+                "Runtime.callFunctionOn",
+                {
+                    "objectId": obj_id,
+                    "returnByValue": True,
+                    "functionDeclaration": """function() {
+                      let cur = this.parentElement;
+                      while (cur && cur !== document.body && cur !== document.documentElement) {
+                        const cs = getComputedStyle(cur);
+                        const oy = cs.overflowY;
+                        const r = cur.getBoundingClientRect();
+                        if ((oy === 'scroll' || oy === 'auto' || cur.scrollHeight > cur.clientHeight + 2) && r.height > 0 && r.width > 0) {
+                          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+                        }
+                        cur = cur.parentElement;
+                      }
+                      return null;
+                    }""",
+                },
+            )
+            anc_rect = anc.get("result", {}).get("result", {}).get("value")
+            if isinstance(anc_rect, dict):
+                vp_top = max(vp_top, float(anc_rect.get("top", 0.0)))
+                vp_bottom = min(vp_bottom, float(anc_rect.get("bottom", vh)))
+                vp_left = max(vp_left, float(anc_rect.get("left", 0.0)))
+                vp_right = min(vp_right, float(anc_rect.get("right", vw)))
+
+    # Also enforce staying strictly below the pinned Offline Workspace heading.
+    heading_node = _find_ax_node(ws, "offline workspace", role="heading")
+    if heading_node and isinstance(heading_node.get("backendDOMNodeId"), int):
+        hbox = ws.send_json(
+            "DOM.getBoxModel",
+            {"backendNodeId": heading_node["backendDOMNodeId"]},
+        ).get("result", {}).get("model")
+        if isinstance(hbox, dict) and isinstance(hbox.get("border"), list) and len(hbox["border"]) == 8:
+            quad = hbox["border"]
+            heading_bottom = max(float(quad[1]), float(quad[3]), float(quad[5]), float(quad[7]))
+            if heading_bottom < vp_bottom:
+                vp_top = max(vp_top, heading_bottom)
+
+    tag = str(active.get("tag", ""))
+    sel = active.get("sel")
+    sel_valid = isinstance(sel, list) and len(sel) == 2 and all(_is_int(x) and x >= 0 for x in sel)
+    rect = active.get("rect")
+    caret_visible = False
+    if (
+        tag in ("TEXTAREA", "INPUT")
+        and isinstance(rect, dict)
+        and float(rect.get("width", 0.0)) > 0
+        and float(rect.get("height", 0.0)) > 0
+        and vp_bottom > vp_top
+    ):
+        ct = float(active.get("caretTop", 0.0))
+        cb = float(active.get("caretBot", 0.0))
+        mid = (ct + cb) / 2.0
+        rl = float(rect.get("left", 0.0))
+        rr = float(rect.get("right", 0.0))
+        caret_visible = (
+            vp_top - 1.0 <= mid <= vp_bottom + 1.0
+            and rl < vp_right
+            and rr > vp_left
+            and (expected_selection is None or (sel_valid and sel == expected_selection))
+        )
+
+    return {
+        "activeTag": tag,
+        "selection": sel if sel_valid else None,
+        "viewportTopPx": round(vp_top, 2),
+        "viewportBottomPx": round(vp_bottom, 2),
+        "caretTopPx": round(float(active.get("caretTop", 0.0)), 2) if active.get("caretTop") is not None else None,
+        "caretBottomPx": round(float(active.get("caretBot", 0.0)), 2) if active.get("caretBot") is not None else None,
+        "caretVisibleInViewport": caret_visible,
+    }
+
+
 def _run_proof() -> dict[str, object]:
     chrome = c43._chrome_binary()
     dart = shutil.which("dart")
@@ -665,6 +891,7 @@ def _run_proof() -> dict[str, object]:
         profile = temp / "profile_c45"
         scenarios = {name: False for name in REQUIRED_SCENARIOS}
         viewport_matrix: list[dict[str, object]] = []
+        height_boundary_matrix: list[dict[str, object]] = []
         ax_summary: dict[str, object] = {}
         persistence_summary: dict[str, object] = {}
 
@@ -944,7 +1171,12 @@ def _run_proof() -> dict[str, object]:
                         _set_viewport(ws, width, height, dpr)
                         vp_ax = c43._ax_text(ws)
                         overflow_px = _horizontal_overflow_px(ws)
+                        # Record focus, selection, and caret visibility BEFORE any scroll/click/refocus.
                         focus_now = c43._focused_ax_name(ws).lower()
+                        vp_metrics = _editor_viewport_metrics(
+                            ws,
+                            expected_selection=selection_before,
+                        )
                         search_node = _find_ax_node(ws, "search notes", role="textbox")
                         # In narrow mobile editor mode the list pane is replaced by the editor;
                         # confirm editor stays open + no overflow, and when wide confirm query persists.
@@ -960,6 +1192,9 @@ def _run_proof() -> dict[str, object]:
                             and "activate to view and zoom" in vp_ax
                             and overflow_px == 0
                             and query_ok
+                            and focus_now.strip().lower() == "body"
+                            and vp_metrics["caretVisibleInViewport"] is True
+                            and vp_metrics["selection"] == selection_before
                         )
                         viewport_matrix.append(
                             {
@@ -971,28 +1206,71 @@ def _run_proof() -> dict[str, object]:
                                 "horizontalOverflowPx": overflow_px,
                                 "activeQueryVisible": query_ok,
                                 "focusBeforeRefocus": focus_now,
+                                "selectionBeforeRefocus": vp_metrics["selection"],
+                                "viewportTopPx": vp_metrics["viewportTopPx"],
+                                "viewportBottomPx": vp_metrics["viewportBottomPx"],
+                                "caretVisibleInViewport": vp_metrics["caretVisibleInViewport"],
                                 "passed": vp_ok,
                             }
                         )
                         if not vp_ok:
                             all_viewports_ok = False
 
-                    # Return to desktop: record focus loss BEFORE any refocus, check selection & save.
+                    # Fixed-width 1024px 260/259 boundary transitions with zero recovery actions.
+                    fixed_boundary_ok = True
+                    for h in REQUIRED_HEIGHT_BOUNDARIES:
+                        _set_viewport(ws, 1024, h, 1)
+                        time.sleep(0.35)
+                        overflow_b = _horizontal_overflow_px(ws)
+                        focus_b = c43._focused_ax_name(ws).lower()
+                        bm = _editor_viewport_metrics(
+                            ws,
+                            expected_selection=selection_before,
+                        )
+                        b_ok = (
+                            bm["activeTag"] in ("TEXTAREA", "INPUT")
+                            and focus_b.strip().lower() == "body"
+                            and bm["selection"] == selection_before
+                            and bm["caretVisibleInViewport"] is True
+                            and overflow_b == 0
+                        )
+                        height_boundary_matrix.append(
+                            {
+                                "width": 1024,
+                                "height": h,
+                                "activeTag": bm["activeTag"],
+                                "focusBeforeRefocus": focus_b,
+                                "selection": bm["selection"],
+                                "viewportTopPx": bm["viewportTopPx"],
+                                "viewportBottomPx": bm["viewportBottomPx"],
+                                "caretVisibleInViewport": bm["caretVisibleInViewport"],
+                                "horizontalOverflowPx": overflow_b,
+                            }
+                        )
+                        if not b_ok:
+                            fixed_boundary_ok = False
+                    ax_summary["fixedWidth260To259Passed"] = fixed_boundary_ok
+
+                    # Return to desktop: record focus & selection BEFORE any recovery, then type '!' directly.
                     _set_viewport(ws, 1280, 800, 1)
                     focus_before_refocus = c43._focused_ax_name(ws).lower()
                     ax_summary["focusBeforeRefocusAfterResize"] = focus_before_refocus
                     selection_after = _selection_tuple(ws)
-                    if "c45-resize-ok" not in c43._focused_textbox_value(ws).lower():
-                        c43._require_textbox(ws, "body", max_tabs=60)
-                        selection_after = _selection_tuple(ws)
                     body_after_resize = c43._focused_textbox_value(ws)
                     ax_summary["bodyRetainedAfterResize"] = (
-                        "c45-resize-ok" in body_after_resize.lower()
+                        focus_before_refocus.strip().lower() == "body"
+                        and "c45-resize-ok" in body_after_resize.lower()
                     )
                     ax_summary["bodySelectionPreservedAfterResize"] = (
                         selection_before is not None
                         and selection_after is not None
                         and selection_before == selection_after
+                    )
+                    # Insert '!' directly at the preserved mid-string caret without clicking or tabbing.
+                    _type_text(ws, "!")
+                    body_after_type = c43._focused_textbox_value(ws)
+                    ax_summary["postResizeTypedCharPersisted"] = (
+                        "c45-resize-!ok" in body_after_type.lower()
                     )
                     c43._key(ws, "Enter", "Enter", 13, modifiers=2)
                     c43._wait_ax(ws, ("saved in this browser.",))
@@ -1020,11 +1298,17 @@ def _run_proof() -> dict[str, object]:
                 "lockedPreserved": inspected.get("lockedPreserved") is True,
                 "v3Preserved": inspected.get("v3Preserved") is True,
             }
+            ax_summary["postResizeTypedCharPersisted"] = (
+                ax_summary.get("postResizeTypedCharPersisted") is True
+                and persistence_summary["mixedHasEditedDraft"] is True
+            )
             scenarios["responsive_breakpoints_and_zoom_proxy"] = (
                 all_viewports_ok
+                and fixed_boundary_ok
                 and ax_summary.get("bodyValueCapturedBeforeResize") is True
                 and ax_summary.get("bodyRetainedAfterResize") is True
                 and ax_summary.get("bodySelectionPreservedAfterResize") is True
+                and ax_summary.get("postResizeTypedCharPersisted") is True
                 and ax_summary.get("activeQueryPreservedDuringResize") is True
                 and persistence_summary["mixedHasEditedDraft"] is True
                 and persistence_summary["mixedChecklistDone"] is True
@@ -1051,6 +1335,7 @@ def _run_proof() -> dict[str, object]:
                 "reducedMotionEmulated": "prefers-reduced-motion: reduce",
                 "zoomProxyNote": "640x400 dpr=2 emulates 200% effective CSS viewport; native browser UI zoom and screen-reader speech output remain manual checks.",
                 "viewportMatrix": viewport_matrix,
+                "heightBoundaryMatrix": height_boundary_matrix,
                 "axSummary": ax_summary,
                 "persistenceSummary": persistence_summary,
                 "scenarios": scenarios,

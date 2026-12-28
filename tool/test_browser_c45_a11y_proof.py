@@ -3,6 +3,7 @@ import unittest
 
 from run_browser_c45_a11y_proof import (
     BUILD_DART_DEFINE,
+    REQUIRED_HEIGHT_BOUNDARIES,
     REQUIRED_SCENARIOS,
     REQUIRED_VIEWPORTS,
     verify_report,
@@ -38,9 +39,25 @@ def _valid_report():
                 "horizontalOverflowPx": 0,
                 "activeQueryVisible": True,
                 "focusBeforeRefocus": "body",
+                "selectionBeforeRefocus": [10, 10],
+                "caretVisibleInViewport": True,
                 "passed": True,
             }
             for label, width, height, dpr, is_proxy in REQUIRED_VIEWPORTS
+        ],
+        "heightBoundaryMatrix": [
+            {
+                "width": 1024,
+                "height": h,
+                "activeTag": "TEXTAREA",
+                "focusBeforeRefocus": "body",
+                "selection": [10, 10],
+                "viewportTopPx": 57.0,
+                "viewportBottomPx": float(h),
+                "caretVisibleInViewport": True,
+                "horizontalOverflowPx": 0,
+            }
+            for h in REQUIRED_HEIGHT_BOUNDARIES
         ],
         "axSummary": {
             "headerHeadingRoleFound": True,
@@ -63,6 +80,8 @@ def _valid_report():
             "bodyRetainedAfterResize": True,
             "bodySelectionPreservedAfterResize": True,
             "focusBeforeRefocusAfterResize": "body",
+            "fixedWidth260To259Passed": True,
+            "postResizeTypedCharPersisted": True,
             "activeQueryPreservedDuringResize": True,
             "searchAndViewWriteCount": 0,
             "searchAndViewDigestUnchanged": True,
@@ -164,6 +183,39 @@ class BrowserC45A11yProofParserTest(unittest.TestCase):
         report["viewportMatrix"][0]["activeQueryVisible"] = False
         with self.assertRaises(ValueError):
             verify_report(report)
+        # check-more.py extra controls: empty focus at 320px, caret clipped, bad selection, boundary loss.
+        report = _valid_report()
+        report["viewportMatrix"][6]["focusBeforeRefocus"] = ""
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["viewportMatrix"][0]["caretVisibleInViewport"] = False
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["viewportMatrix"][0]["selectionBeforeRefocus"] = [True, 1]
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["heightBoundaryMatrix"][3]["activeTag"] = "BODY"
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["heightBoundaryMatrix"][3]["focusBeforeRefocus"] = ""
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["heightBoundaryMatrix"][3]["caretVisibleInViewport"] = False
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["heightBoundaryMatrix"].pop()
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["heightBoundaryMatrix"][3]["viewportBottomPx"] = 400.0
+        with self.assertRaises(ValueError):
+            verify_report(report)
 
     def test_missing_or_contradictory_ax_and_persistence_measurements_rejected(self):
         report = _valid_report()
@@ -181,6 +233,13 @@ class BrowserC45A11yProofParserTest(unittest.TestCase):
             ("removeCancelPreservedImage", False),
             ("pinnedSwitchFound", False),
             ("pinnedSwitchChecked", "false"),
+            ("pinnedSwitchChecked", False),
+            ("pinnedSwitchChecked", 1),
+            ("pinnedSwitchChecked", 0),
+            ("focusBeforeRefocusAfterResize", ""),
+            ("focusBeforeRefocusAfterResize", "search notes"),
+            ("fixedWidth260To259Passed", False),
+            ("postResizeTypedCharPersisted", False),
             ("headerHeadingRoleFound", False),
             ("narrowShortcutsAxName", "Keyboard shortcuts Keyboard shortcuts"),
             ("searchAndViewWriteCount", 1),

@@ -180,7 +180,7 @@ Future<void> _inspect() async {
         if (line.isImage) {
           mixedImageCount++;
         } else {
-          if (line.text.contains('C45-RESIZE-OK')) {
+          if (line.text.contains('C45-RESIZE-!OK')) {
             mixedHasEditedDraft = true;
           }
           if (line.isChecklist && line.done) {
