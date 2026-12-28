@@ -265,6 +265,8 @@ def _click_ax_node(ws: c43._CdpWs, needle: str, *, role: str | None = None) -> b
     backend_id = node.get("backendDOMNodeId")
     if not isinstance(backend_id, int):
         return False
+    ws.send_json("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_id})
+    time.sleep(0.1)
     box_res = ws.send_json("DOM.getBoxModel", {"backendNodeId": backend_id})
     model = box_res.get("result", {}).get("model")
     if not isinstance(model, dict) or not isinstance(model.get("content"), list):
@@ -577,10 +579,10 @@ def _run_proof() -> dict[str, object]:
                         and len(img_buttons) == 1
                     )
 
-                    # 5. Image viewer: open, zoom in, Reset zoom button, Escape focus return, Remove cancel.
-                    opened_viewer = _click_ax_node(ws, "activate to view and zoom", role="button")
-                    if not opened_viewer:
-                        raise RuntimeError("Could not activate image thumbnail")
+                    # 5. Image viewer: open via keyboard, zoom in, Reset zoom button, Escape focus return, Remove cancel.
+                    c43._require_tab(ws, "activate to view and zoom", max_tabs=40)
+                    c43._key(ws, "Enter", "Enter", 13)
+                    opened_viewer = True
                     c43._wait_ax(ws, ("image · fit", "reset zoom"))
                     zoomed_in = _click_ax_node(ws, "zoom in", role="button")
                     time.sleep(0.25)
@@ -591,8 +593,8 @@ def _run_proof() -> dict[str, object]:
                     c43._key(ws, "Escape", "Escape", 27)
                     time.sleep(0.25)
                     focus_after_viewer = c43._focused_ax_name(ws).lower()
-                    # Reopen and verify Remove image -> Cancel default -> Escape preserves image.
-                    _click_ax_node(ws, "activate to view and zoom", role="button")
+                    # Reopen via keyboard and verify Remove image -> Cancel default -> Escape preserves image.
+                    c43._key(ws, "Enter", "Enter", 13)
                     c43._wait_ax(ws, ("remove image",))
                     _click_ax_node(ws, "remove image", role="button")
                     c43._wait_ax(ws, ("remove image?", "cancel"))
@@ -617,7 +619,7 @@ def _run_proof() -> dict[str, object]:
                     # 4. Dirty edit + checklist toggle + responsive matrix (incl. 479/480, 839/840, 200% proxy).
                     _click_ax_node(ws, "item 1 complete", role="checkbox")
                     time.sleep(0.2)
-                    c43._require_tab(ws, "body", max_tabs=30)
+                    c43._require_tab(ws, "body", max_tabs=60)
                     _type_text(ws, " C45-RESIZE-OK")
                     time.sleep(0.2)
 
@@ -685,6 +687,19 @@ def _run_proof() -> dict[str, object]:
                 "axSummary": ax_summary,
                 "scenarios": scenarios,
             }
+            if not all_passed:
+                print(
+                    json.dumps(
+                        {
+                            "outcome": "failed",
+                            "scenarios": scenarios,
+                            "axSummary": ax_summary,
+                            "viewportMatrix": viewport_matrix,
+                        },
+                        indent=2,
+                    ),
+                    file=sys.stderr,
+                )
             verify_report(report, expected_source_head=source_head)
             return report
         finally:
