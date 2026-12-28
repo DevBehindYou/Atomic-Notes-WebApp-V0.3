@@ -241,6 +241,45 @@ class TestBrowserC44PerfProof(unittest.TestCase):
         at_limit["samples"]["cycle_20"]["forcedGcDiagnostic"]["jsEventListeners"] = 91  # type: ignore[index]
         self.assertTrue(proof.verify_report(at_limit, expected_mode="forced-gc"))
 
+    def test_rejects_fractional_and_boolean_node_and_listener_counts(self):
+        # Forced-GC fractional counts (105 -> 145.5 nodes, 71 -> 91.5 listeners) and
+        # integer-valued floats/booleans must fail even with scenario flag True.
+        for metric, start_val, bad_end in (
+            ("nodes", 105, 145.5),
+            ("nodes", 105, 145.0),
+            ("nodes", 105, True),
+            ("jsEventListeners", 71, 91.5),
+            ("jsEventListeners", 71, 91.0),
+            ("jsEventListeners", 71, True),
+        ):
+            rep = copy.deepcopy(_valid_report(mode="forced-gc"))
+            rep["samples"]["cycle_1"]["forcedGcDiagnostic"][metric] = start_val  # type: ignore[index]
+            rep["samples"]["cycle_20"]["forcedGcDiagnostic"][metric] = bad_end  # type: ignore[index]
+            rep["scenarios"]["no_listener_or_node_runaway"] = True  # type: ignore[index]
+            with self.assertRaises(ValueError):
+                proof.verify_report(rep, expected_mode="forced-gc")
+
+        # Direct retention helper also rejects non-integers without truncating via int().
+        with self.assertRaises(ValueError):
+            proof._within_forced_gc_retention_limits(
+                {"nodes": 105, "jsEventListeners": 71},
+                {"nodes": 145.5, "jsEventListeners": 71},
+            )
+        with self.assertRaises(ValueError):
+            proof._within_forced_gc_retention_limits(
+                {"nodes": 105, "jsEventListeners": 71},
+                {"nodes": 105, "jsEventListeners": 91.5},
+            )
+
+        # Steady samples at every required stage also require integer counts in both modes.
+        for mode in ("normal", "forced-gc"):
+            for stage in proof.REQUIRED_SAMPLE_STAGES:
+                for metric, bad_val in (("nodes", 400.5), ("jsEventListeners", 120.5), ("nodes", True)):
+                    rep = copy.deepcopy(_valid_report(mode=mode))
+                    rep["samples"][stage]["steady"][metric] = bad_val  # type: ignore[index]
+                    with self.assertRaises(ValueError):
+                        proof.verify_report(rep, expected_mode=mode)
+
     def test_rejects_missing_forced_gc_diagnostic_in_forced_gc_mode(self):
         rep = copy.deepcopy(_valid_report(mode="forced-gc"))
         del rep["samples"]["cycle_10"]["forcedGcDiagnostic"]  # type: ignore[index]

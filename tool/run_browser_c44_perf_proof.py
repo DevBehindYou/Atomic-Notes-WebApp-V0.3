@@ -71,6 +71,10 @@ REQUIRED_CORE_METRICS = (
     "nodes",
     "jsEventListeners",
 )
+REQUIRED_COUNT_METRICS = (
+    "nodes",
+    "jsEventListeners",
+)
 OPTIONAL_CDP_METRICS = (
     "documents",
     "frames",
@@ -689,9 +693,16 @@ def _within_forced_gc_retention_limits(
     c1_gc: dict[str, object],
     c20_gc: dict[str, object],
 ) -> bool:
+    for label, sample in (("cycle_1", c1_gc), ("cycle_20", c20_gc)):
+        for metric in REQUIRED_COUNT_METRICS:
+            val = sample.get(metric)
+            if not _is_nonneg_int(val):
+                raise ValueError(
+                    f"Invalid integer forcedGcDiagnostic.{metric} at {label}: {val!r}"
+                )
     return (
-        int(c20_gc["nodes"]) <= int(c1_gc["nodes"]) + FORCED_GC_MAX_NODE_DELTA  # type: ignore[arg-type]
-        and int(c20_gc["jsEventListeners"]) <= int(c1_gc["jsEventListeners"]) + FORCED_GC_MAX_LISTENER_DELTA  # type: ignore[arg-type]
+        c20_gc["nodes"] <= c1_gc["nodes"] + FORCED_GC_MAX_NODE_DELTA  # type: ignore[operator]
+        and c20_gc["jsEventListeners"] <= c1_gc["jsEventListeners"] + FORCED_GC_MAX_LISTENER_DELTA  # type: ignore[operator]
     )
 
 
@@ -821,8 +832,12 @@ def verify_report(
             raise ValueError(f"Missing sample stage: {stage}")
         steady = entry["steady"]
         for metric in REQUIRED_CORE_METRICS:
-            if not _is_nonneg_num(steady.get(metric)):
-                raise ValueError(f"Invalid metric {metric} at {stage}: {steady.get(metric)!r}")
+            val = steady.get(metric)
+            if metric in REQUIRED_COUNT_METRICS:
+                if not _is_nonneg_int(val):
+                    raise ValueError(f"Invalid integer metric {metric} at {stage}: {val!r}")
+            elif not _is_nonneg_num(val):
+                raise ValueError(f"Invalid metric {metric} at {stage}: {val!r}")
         for metric in OPTIONAL_CDP_METRICS:
             val = steady.get(metric)
             if val != UNAVAILABLE_CDP and not _is_nonneg_num(val):
@@ -839,8 +854,12 @@ def verify_report(
             if not isinstance(gc, dict):
                 raise ValueError(f"Missing forcedGcDiagnostic at {stage}")
             for metric in REQUIRED_CORE_METRICS:
-                if not _is_nonneg_num(gc.get(metric)):
-                    raise ValueError(f"Invalid forcedGcDiagnostic.{metric} at {stage}: {gc.get(metric)!r}")
+                val = gc.get(metric)
+                if metric in REQUIRED_COUNT_METRICS:
+                    if not _is_nonneg_int(val):
+                        raise ValueError(f"Invalid integer forcedGcDiagnostic.{metric} at {stage}: {val!r}")
+                elif not _is_nonneg_num(val):
+                    raise ValueError(f"Invalid forcedGcDiagnostic.{metric} at {stage}: {val!r}")
 
     if mode == "forced-gc":
         c1_gc = samples["cycle_1"]["forcedGcDiagnostic"]  # type: ignore[index]
