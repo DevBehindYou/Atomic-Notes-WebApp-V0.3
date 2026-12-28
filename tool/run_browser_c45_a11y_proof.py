@@ -900,7 +900,23 @@ def _run_proof() -> dict[str, object]:
                     write_count_raw = _eval_value(ws, "window.__c45IdbWrites")
                     write_count = int(write_count_raw) if _is_int(write_count_raw) else -1
                     ax_summary["searchAndViewWriteCount"] = write_count
-                    digest_after_view = wait_probe("digest").get("digest")
+                    ev_digest = probe_events["digest"]
+                    ev_digest.clear()
+                    digest_target = ws.send_json(
+                        "Target.createTarget",
+                        {"url": f"http://127.0.0.1:{port}/digest"},
+                    )
+                    target_id = digest_target.get("result", {}).get("targetId")
+                    try:
+                        if not ev_digest.wait(30):
+                            raise RuntimeError("C45 secondary-tab /digest timed out")
+                        digest_resp = probe_results.get("digest", {})
+                        if digest_resp.get("ok") is not True:
+                            raise RuntimeError(f"C45 /digest failed: {digest_resp!r}")
+                        digest_after_view = digest_resp.get("digest")
+                    finally:
+                        if isinstance(target_id, str) and target_id:
+                            ws.send_json("Target.closeTarget", {"targetId": target_id})
                     digest_unchanged = digest_before == digest_after_view and isinstance(digest_before, str)
                     ax_summary["searchAndViewDigestUnchanged"] = digest_unchanged
                     scenarios["empty_search_and_zero_writes"] = (
