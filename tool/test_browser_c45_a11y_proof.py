@@ -14,6 +14,7 @@ def _valid_report():
         "version": 1,
         "scope": "Real Chromium C45 accessibility and responsive local workspace proof",
         "sourceHead": "a" * 40,
+        "sourceTree": "b" * 40,
         "buildReceipt": {
             "version": 1,
             "sourceCommit": "a" * 40,
@@ -24,7 +25,7 @@ def _valid_report():
             "dartDefine": BUILD_DART_DEFINE,
         },
         "outcome": "passed",
-        "chromeVersion": "Google Chrome 158.0.0.0",
+        "chromeVersion": "Google Chrome 159.0.0.0",
         "apiRequestCount": 0,
         "cloudEnabled": False,
         "viewportMatrix": [
@@ -34,25 +35,84 @@ def _valid_report():
                 "height": height,
                 "deviceScaleFactor": dpr,
                 "zoomProxy": is_proxy,
+                "horizontalOverflowPx": 0,
+                "activeQueryVisible": True,
+                "focusBeforeRefocus": "body",
                 "passed": True,
             }
             for label, width, height, dpr, is_proxy in REQUIRED_VIEWPORTS
         ],
+        "axSummary": {
+            "headerHeadingRoleFound": True,
+            "focusAfterDesktopHelp": "shortcuts",
+            "focusAfterNarrowHelp": "keyboard shortcuts",
+            "narrowShortcutsAxName": "Keyboard shortcuts",
+            "endFocus": "checklist a11y checklist note 1/1 done",
+            "homeFocus": "mixed a11y mixed note",
+            "lockedLeakFree": True,
+            "pinnedSwitchFound": True,
+            "pinnedSwitchChecked": "true",
+            "importantSwitchFound": True,
+            "imageButtonCount": 1,
+            "viewerZoomedIn": True,
+            "viewerResetToFit": True,
+            "focusAfterViewer": "image (0.2 kb). activate to view and zoom.",
+            "removeCancelFocused": True,
+            "removeCancelPreservedImage": True,
+            "bodyValueCapturedBeforeResize": True,
+            "bodyRetainedAfterResize": True,
+            "bodySelectionPreservedAfterResize": True,
+            "focusBeforeRefocusAfterResize": "body",
+            "activeQueryPreservedDuringResize": True,
+            "searchAndViewWriteCount": 0,
+            "searchAndViewDigestUnchanged": True,
+            "reducedMotionQueryMatches": True,
+            "reducedMotionBusyLabelVisible": True,
+            "reducedMotionProgressRoleAbsent": True,
+        },
+        "persistenceSummary": {
+            "mixedHasEditedDraft": True,
+            "mixedChecklistDone": True,
+            "mixedImageCount": 1,
+            "mixedTagCount": 1,
+            "lockedPreserved": True,
+            "v3Preserved": True,
+        },
         "scenarios": {name: True for name in REQUIRED_SCENARIOS},
     }
 
 
 class BrowserC45A11yProofParserTest(unittest.TestCase):
     def test_valid_report_passes(self):
-        self.assertTrue(verify_report(_valid_report(), expected_source_head="a" * 40))
+        self.assertTrue(
+            verify_report(
+                _valid_report(),
+                expected_source_head="a" * 40,
+                expected_source_tree="b" * 40,
+            )
+        )
 
-    def test_source_head_and_receipt_mismatch_rejected(self):
+    def test_source_head_tree_and_receipt_mismatch_rejected(self):
         report = _valid_report()
         with self.assertRaises(ValueError):
             verify_report(report, expected_source_head="f" * 40)
+        with self.assertRaises(ValueError):
+            verify_report(
+                report,
+                expected_source_head="a" * 40,
+                expected_source_tree="f" * 40,
+            )
         report["buildReceipt"]["sourceCommit"] = "f" * 40
         with self.assertRaises(ValueError):
             verify_report(report)
+        report = _valid_report()
+        report["buildReceipt"]["sourceTree"] = "f" * 40
+        with self.assertRaises(ValueError):
+            verify_report(report, expected_source_head="a" * 40)
+        report = _valid_report()
+        report["sourceTree"] = "f" * 40
+        with self.assertRaises(ValueError):
+            verify_report(report, expected_source_head="a" * 40)
         report = _valid_report()
         report["buildReceipt"]["bundleSha256"] = "short"
         with self.assertRaises(ValueError):
@@ -73,7 +133,7 @@ class BrowserC45A11yProofParserTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_report(report)
 
-    def test_missing_failed_or_unlabeled_proxy_viewport_rejected(self):
+    def test_missing_failed_duplicate_extra_and_overflow_viewport_rejected(self):
         report = _valid_report()
         report["viewportMatrix"].pop()
         with self.assertRaises(ValueError):
@@ -83,7 +143,64 @@ class BrowserC45A11yProofParserTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_report(report)
         report = _valid_report()
+        report["viewportMatrix"].insert(
+            0, dict(report["viewportMatrix"][0], passed=False)
+        )
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["viewportMatrix"].append(dict(report["viewportMatrix"][0]))
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
         report["viewportMatrix"][-1]["zoomProxy"] = False
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["viewportMatrix"][0]["horizontalOverflowPx"] = 4
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["viewportMatrix"][0]["activeQueryVisible"] = False
+        with self.assertRaises(ValueError):
+            verify_report(report)
+
+    def test_missing_or_contradictory_ax_and_persistence_measurements_rejected(self):
+        report = _valid_report()
+        del report["axSummary"]
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        contradictions = [
+            ("bodyRetainedAfterResize", False),
+            ("bodySelectionPreservedAfterResize", False),
+            ("activeQueryPreservedDuringResize", False),
+            ("imageButtonCount", 2),
+            ("imageButtonCount", True),
+            ("viewerResetToFit", False),
+            ("removeCancelFocused", False),
+            ("removeCancelPreservedImage", False),
+            ("pinnedSwitchFound", False),
+            ("pinnedSwitchChecked", "false"),
+            ("headerHeadingRoleFound", False),
+            ("narrowShortcutsAxName", "Keyboard shortcuts Keyboard shortcuts"),
+            ("searchAndViewWriteCount", 1),
+            ("searchAndViewWriteCount", False),
+            ("searchAndViewDigestUnchanged", False),
+            ("reducedMotionQueryMatches", False),
+            ("reducedMotionBusyLabelVisible", False),
+            ("reducedMotionProgressRoleAbsent", False),
+        ]
+        for field, bad_value in contradictions:
+            report = _valid_report()
+            report["axSummary"][field] = bad_value
+            with self.assertRaises(ValueError, msg=f"should reject {field}={bad_value!r}"):
+                verify_report(report)
+        report = _valid_report()
+        del report["persistenceSummary"]
+        with self.assertRaises(ValueError):
+            verify_report(report)
+        report = _valid_report()
+        report["persistenceSummary"]["mixedImageCount"] = 0
         with self.assertRaises(ValueError):
             verify_report(report)
 
@@ -98,7 +215,7 @@ class BrowserC45A11yProofParserTest(unittest.TestCase):
             verify_report(report)
         for key in ("title", "body", "items", "owner", "payload", "base64"):
             report = copy.deepcopy(_valid_report())
-            report["axSummary"] = {key: "synthetic"}
+            report["axSummary"] = dict(report["axSummary"], **{key: "synthetic"})
             with self.assertRaises(ValueError):
                 verify_report(report)
 

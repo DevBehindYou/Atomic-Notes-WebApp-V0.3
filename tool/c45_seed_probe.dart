@@ -6,6 +6,7 @@ import 'package:atomic_notes_webapp/database/profile_store.dart';
 import 'package:atomic_notes_webapp/platform/browser_record_boundary.dart';
 import 'package:atomic_notes_webapp/platform/local_note_document.dart';
 import 'package:atomic_notes_webapp/platform/local_notes_store.dart';
+import 'package:cryptography/dart.dart';
 
 @JS('window.location.pathname')
 external JSString get _pathname;
@@ -207,11 +208,50 @@ Future<void> _inspect() async {
   }
 }
 
+Future<void> _digest() async {
+  const ctx = BrowserOwnerContext(
+    owner: kLocalWorkspaceOwner,
+    epoch: kLocalWorkspaceEpoch,
+  );
+  final store = await ProfileStore.open(ctx);
+  try {
+    final snap = await store.read();
+    final rows = snap.notes.values.toList()
+      ..sort((a, b) => a.id.compareTo(b.id));
+    final canonical = <Map<String, Object?>>[
+      for (final n in rows)
+        <String, Object?>{
+          'id': n.id,
+          'kind': n.kind.name,
+          'updatedAt': n.updatedAt,
+          'contentSig': n.contentSig,
+          'deleted': n.deleted,
+          'pinned': n.pinned,
+          'important': n.important,
+          'locked': n.locked,
+        },
+    ];
+    final hash =
+        const DartSha256().hashSync(utf8.encode(jsonEncode(canonical))).bytes;
+    final hex =
+        [for (final b in hash) b.toRadixString(16).padLeft(2, '0')].join();
+    await _report('digest', <String, Object?>{
+      'ok': true,
+      'noteCount': snap.notes.length,
+      'digest': hex,
+    });
+  } finally {
+    store.close();
+  }
+}
+
 Future<void> main() async {
   try {
     final path = _pathname.toDart;
     if (path == '/seed') {
       await _seed();
+    } else if (path == '/digest') {
+      await _digest();
     } else if (path == '/inspect') {
       await _inspect();
     } else {

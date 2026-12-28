@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show Tristate;
 
@@ -26,10 +27,21 @@ final class _A11yFakeStore implements LocalNotesStore {
   final List<LocalNoteRecord> records;
   final LocalStoreFailure? failUpdateWith;
   int writeCalls = 0;
+  Completer<LocalNotesSnapshot>? readGate;
+  Completer<LocalNotesSnapshot>? updateGate;
+  LocalStoreFailure? nextReadError;
 
   @override
-  Future<LocalNotesSnapshot> readSnapshot() async =>
-      LocalNotesSnapshot(records);
+  Future<LocalNotesSnapshot> readSnapshot() async {
+    if (readGate != null) {
+      return await readGate!.future;
+    }
+    if (nextReadError case final err?) {
+      nextReadError = null;
+      throw LocalStoreException(err);
+    }
+    return LocalNotesSnapshot(records);
+  }
 
   @override
   Future<LocalNotesSnapshot> createNote(LocalNoteDraft draft) async {
@@ -43,6 +55,9 @@ final class _A11yFakeStore implements LocalNotesStore {
     required LocalNoteDraft draft,
   }) async {
     writeCalls++;
+    if (updateGate != null) {
+      return await updateGate!.future;
+    }
     throw LocalStoreException(failUpdateWith ?? LocalStoreFailure.conflict);
   }
 
@@ -589,5 +604,371 @@ void main() {
     expect(find.textContaining('IMAGE 1 OF 3'), findsOneWidget);
     expect(find.textContaining('IMAGE 3 OF 3'), findsOneWidget);
     expect(store.writeCalls, 0);
+  });
+
+  testWidgets(
+      'R1 constrained 640x360 at 2.0x with keyboard insets 0/210/222/230 keeps editor usable, hit-testable, and actions reachable',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    final store = _A11yFakeStore(_seedMixed());
+    await tester.pumpWidget(
+      LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+
+    final body = find.widgetWithText(TextField, 'Body');
+    await tester.ensureVisible(body);
+    await tester.enterText(body, 'draft still editing');
+    final bodyCtrl = tester.widget<TextField>(body).controller!;
+    final bodyFocus = tester.widget<TextField>(body).focusNode!;
+    bodyCtrl.selection = const TextSelection(baseOffset: 2, extentOffset: 8);
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(640, 360);
+    for (final inset in <double>[0, 210, 222, 230, 0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pumpAndSettle();
+      expect(
+        tester.takeException(),
+        isNull,
+        reason: 'Overflow at 640x360 @2.0x inset=$inset',
+      );
+      expect(
+        tester.getSize(find.byType(SingleChildScrollView).first).height,
+        greaterThan(0),
+        reason: 'Zero-height editor viewport at inset=$inset',
+      );
+
+      final bodyAfter = find.widgetWithText(TextField, 'Body');
+      final afterCtrl = tester.widget<TextField>(bodyAfter).controller!;
+      final afterFocus = tester.widget<TextField>(bodyAfter).focusNode!;
+      expect(afterCtrl.text, 'draft still editing');
+      expect(
+        afterCtrl.selection,
+        const TextSelection(baseOffset: 2, extentOffset: 8),
+      );
+      expect(afterFocus, same(bodyFocus));
+
+      await tester.ensureVisible(bodyAfter);
+      await tester.pumpAndSettle();
+      expect(
+        bodyAfter.hitTestable(),
+        findsOneWidget,
+        reason: 'Body input not hit-testable at inset=$inset',
+      );
+
+      // Verify Back and Save stay reachable via scrolling.
+      final backBtn = find.byTooltip('Back to notes');
+      await tester.ensureVisible(backBtn);
+      await tester.pumpAndSettle();
+      expect(
+        backBtn.hitTestable(),
+        findsOneWidget,
+        reason: 'Back action unreachable at inset=$inset',
+      );
+
+      final saveBtn = find.widgetWithText(ElevatedButton, 'Save');
+      await tester.ensureVisible(saveBtn);
+      await tester.pumpAndSettle();
+      expect(
+        saveBtn.hitTestable(),
+        findsOneWidget,
+        reason: 'Save action unreachable at inset=$inset',
+      );
+    }
+    expect(store.writeCalls, 0);
+  });
+
+  testWidgets(
+      'R2 reduced motion preserves single visible and accessible busy label during loading, refresh, reload, and save including mid-operation toggles',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+
+    final semHandle = tester.ensureSemantics();
+    try {
+      // 1. Initial loading under reduced motion.
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      final store = _A11yFakeStore(_seedMixed());
+      store.readGate = Completer<LocalNotesSnapshot>();
+      await tester.pumpWidget(
+        LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+      );
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('Loading local notes...'), findsOneWidget);
+      expect(find.bySemanticsLabel('Loading local notes...'), findsOneWidget);
+
+      store.readGate!.complete(LocalNotesSnapshot(store.records));
+      store.readGate = null;
+      await tester.pumpAndSettle();
+
+      // 2. Refresh: toggle false -> true -> false mid-operation, then resolve with success.
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: false);
+      await tester.pump();
+      store.readGate = Completer<LocalNotesSnapshot>();
+      await tester.tap(find.text('Refresh'));
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(
+        find.bySemanticsLabel('Refreshing local notes…'),
+        findsOneWidget,
+      );
+
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('REFRESHING LOCAL NOTES…'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel('Refreshing local notes…'),
+        findsOneWidget,
+      );
+
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: false);
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      store.readGate!.complete(LocalNotesSnapshot(store.records));
+      store.readGate = null;
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Refreshing local notes…'), findsNothing);
+
+      // 3. Refresh failure clears busy feedback.
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      store.readGate = Completer<LocalNotesSnapshot>();
+      await tester.tap(find.text('Refresh'));
+      await tester.pump();
+      expect(
+        find.bySemanticsLabel('Refreshing local notes…'),
+        findsOneWidget,
+      );
+      store.readGate!.completeError(
+        const LocalStoreException(LocalStoreFailure.storageError),
+      );
+      store.readGate = null;
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Refreshing local notes…'), findsNothing);
+
+      // 4. Save -> conflict -> Reload newer version under reduced motion.
+      final mixedCard = find.textContaining('LongUnbrokenTitle_');
+      await tester.ensureVisible(mixedCard);
+      await tester.pumpAndSettle();
+      await tester.tap(mixedCard);
+      await tester.pumpAndSettle();
+      store.updateGate = Completer<LocalNotesSnapshot>();
+      await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.bySemanticsLabel('Saving note…'), findsOneWidget);
+      store.updateGate!.completeError(
+        const LocalStoreException(LocalStoreFailure.conflict),
+      );
+      store.updateGate = null;
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Saving note…'), findsNothing);
+
+      store.readGate = Completer<LocalNotesSnapshot>();
+      await tester
+          .tap(find.widgetWithText(OutlinedButton, 'Reload newer version'));
+      await tester.pump();
+      expect(
+        find.bySemanticsLabel('Reloading newer version…'),
+        findsOneWidget,
+      );
+      store.readGate!.complete(LocalNotesSnapshot(store.records));
+      store.readGate = null;
+      await tester.pumpAndSettle();
+      expect(
+        find.bySemanticsLabel('Reloading newer version…'),
+        findsNothing,
+      );
+    } finally {
+      semHandle.dispose();
+    }
+  });
+
+  testWidgets(
+      'R3 keyboard focus distinguishes unselected/selected chips, Reset zoom pill, and keeps narrow Shortcuts name non-duplicated',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final semHandle = tester.ensureSemantics();
+    try {
+      final store = _A11yFakeStore(_seedMixed());
+      await tester.pumpWidget(
+        LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+      );
+      await tester.pumpAndSettle();
+
+      Future<Material> focusAndReadChip(Finder chipFinder) async {
+        final raw = find.descendant(
+          of: chipFinder,
+          matching: find.byType(RawChip),
+        );
+        final mat =
+            find.descendant(of: raw, matching: find.byType(Material)).first;
+        for (var i = 0; i < 32; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+          if (tester.getSemantics(chipFinder).flagsCollection.isFocused ==
+              Tristate.isTrue) {
+            return tester.widget<Material>(mat);
+          }
+        }
+        fail('Could not focus chip $chipFinder via Tab');
+      }
+
+      // Selected ChoiceChip ("All") uses paper inner side + signal outer ring.
+      final allChip = find.widgetWithText(ChoiceChip, 'All');
+      final allMat = await focusAndReadChip(allChip);
+      final allSide = (allMat.shape! as OutlinedBorder).side;
+      expect(allSide.color, AppColors.paper);
+      expect(allSide.width, 2.0);
+
+      // Unselected ChoiceChip ("Notes") uses signal 2.5px border.
+      final notesChip = find.widgetWithText(ChoiceChip, 'Notes');
+      final notesMat = await focusAndReadChip(notesChip);
+      final notesSide = (notesMat.shape! as OutlinedBorder).side;
+      expect(notesSide.color, AppColors.signal);
+      expect(notesSide.width, 2.5);
+
+      // Unselected FilterChip ("Pinned") uses signal 2.5px border.
+      final pinnedChip = find.widgetWithText(FilterChip, 'Pinned');
+      final pinnedUnselectedMat = await focusAndReadChip(pinnedChip);
+      final pinnedUnselectedSide =
+          (pinnedUnselectedMat.shape! as OutlinedBorder).side;
+      expect(pinnedUnselectedSide.color, AppColors.signal);
+      expect(pinnedUnselectedSide.width, 2.5);
+
+      // Activate Pinned via Space/Enter and verify selected focused chip uses paper 2px side.
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final pinnedRaw = find.descendant(
+        of: pinnedChip,
+        matching: find.byType(RawChip),
+      );
+      final pinnedSelectedMat = tester.widget<Material>(
+        find.descendant(of: pinnedRaw, matching: find.byType(Material)).first,
+      );
+      final pinnedSelectedSide =
+          (pinnedSelectedMat.shape! as OutlinedBorder).side;
+      expect(pinnedSelectedSide.color, AppColors.paper);
+      expect(pinnedSelectedSide.width, 2.0);
+
+      // Open mixed note and verify focused InputChip ("#work") uses signal 2.5px border.
+      await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+      await tester.pumpAndSettle();
+      final workChip = find.widgetWithText(InputChip, '#work');
+      final workRaw = find.descendant(
+        of: workChip,
+        matching: find.byType(RawChip),
+      );
+      final workMatFinder =
+          find.descendant(of: workRaw, matching: find.byType(Material)).first;
+      var focusedWork = false;
+      for (var i = 0; i < 20; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final m = tester.widget<Material>(workMatFinder);
+        final s = (m.shape! as OutlinedBorder).side;
+        if (s.color == AppColors.signal && s.width == 2.5) {
+          focusedWork = true;
+          break;
+        }
+      }
+      expect(focusedWork, isTrue,
+          reason: 'Focused InputChip must use 2.5px signal border');
+
+      // Open image viewer, zoom in via keyboard, Tab to Reset zoom pill, verify inverted high-contrast focus.
+      final imgThumb = find.textContaining('IMAGE 1 OF 3');
+      await tester.ensureVisible(imgThumb);
+      await tester.tap(imgThumb);
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      for (var i = 0; i < 8; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        if (tester
+                .getSemantics(find.byTooltip('Zoom in'))
+                .flagsCollection
+                .isFocused ==
+            Tristate.isTrue) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          break;
+        }
+      }
+      var resetFocusedCorrectly = false;
+      final pill = find.descendant(
+        of: find.byTooltip('Reset zoom'),
+        matching: find.byType(FilledButton),
+      );
+      final pillMatFinder =
+          find.descendant(of: pill, matching: find.byType(Material)).first;
+      for (var i = 0; i < 12; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final m = tester.widget<Material>(pillMatFinder);
+        final side = (m.shape! as OutlinedBorder).side;
+        if (m.color == const Color(0xFF0A0B0D) &&
+            side.color == const Color(0xFFF4F5F1) &&
+            side.width == 2.0) {
+          resetFocusedCorrectly = true;
+          break;
+        }
+      }
+      expect(
+        resetFocusedCorrectly,
+        isTrue,
+        reason:
+            'Focused Reset zoom pill must invert to #0A0B0D fill with 2px #F4F5F1 border',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // Narrow 320px Shortcuts button has non-duplicated label before and after Escape.
+      final cancelEditorBtn = find.widgetWithText(OutlinedButton, 'Cancel');
+      await tester.ensureVisible(cancelEditorBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(cancelEditorBtn);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(320, 568);
+      await tester.pumpAndSettle();
+      final narrowBtn = find.byTooltip('Keyboard shortcuts');
+      expect(narrowBtn, findsOneWidget);
+      expect(tester.getSemantics(narrowBtn).label, 'Keyboard shortcuts');
+      await tester.tap(narrowBtn);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(narrowBtn).label, 'Keyboard shortcuts');
+      expect(store.writeCalls, 0);
+    } finally {
+      semHandle.dispose();
+    }
   });
 }

@@ -6,22 +6,28 @@ deterministic local workspace containing a mixed note (2 prose blocks,
 checklist, tag, 1 JPEG), plain note, legacy checklist, locked sentinel, and
 unsupported v3 note, and verifies:
 
-1. Header `heading` AX role, Shortcuts dialog keyboard open/Escape close, and
-   focus restoration at 1280x800 and 320x568.
+1. Header `heading` AX role, Shortcuts dialog keyboard open/Escape close,
+   single non-duplicated narrow Shortcuts accessible name, and focus return.
 2. Keyboard traversal skipping locked sentinel and unsupported v3 note;
    protected sentinel content absent from the AX tree.
 3. Chromium AX tree exposes accessible switch names (`Pinned`, `Important`) +
    checked state, distinct prose block controls (`Move Body up` / `Move Text 2
    up`), and a single view/zoom button target per image.
-4. Dirty mixed-note edit survives resizing across 1280 -> 840 -> 839 -> 480 ->
-   479 -> 390 -> 320 -> 640x360 -> 640x400 (200% zoom proxy, labeled as proxy)
-   -> 1280, saves via Ctrl+Enter, survives hard reload, and matches `/inspect`.
-5. Image viewer opens, zooms in, resets via accessible `Reset zoom` button,
-   closes via Escape with focus restoration, and `Remove image` defaults to
-   `Cancel` (Escape cancels while keeping the image).
-6. Empty search renders `No matching notes.` with zero writes.
-7. `prefers-reduced-motion: reduce` media emulation runs cleanly without errors.
-8. Zero API requests, `cloudEnabled: false`, and SHA-256 build provenance.
+4. Dirty mixed-note edit (with matching query `A11y Mixed` active!) survives
+   resizing across 1280 -> 840 -> 839 -> 480 -> 479 -> 390 -> 320 -> 640x360 ->
+   640x400 (200% zoom proxy, labeled as proxy) -> 1280, checks horizontal
+   overflow, active query visibility, focus-before-refocus, text selection,
+   saves via Ctrl+Enter, survives hard reload, and matches `/inspect`.
+5. Image viewer opens via keyboard, zooms in, resets via accessible
+   `Reset zoom` button, closes via Escape with focus restoration, and
+   `Remove image` defaults to `Cancel` (Escape cancels while keeping image).
+6. Empty search renders `No matching notes.`; IDB write counter + `/digest`
+   prove zero storage writes during search, filter, and image viewing.
+7. `prefers-reduced-motion: reduce` media emulation matches `matchMedia`, shows
+   static accessible `'Refreshing local notes…'` status during a delayed Refresh
+   read, and emits zero `progressbar` AX nodes.
+8. Zero API requests, `cloudEnabled: false`, and strict source/tree/SHA-256
+   build provenance bound before running.
 
 Never stores raw note text, image bytes, or browser profiles. Native desktop
 browser zoom (Ctrl+Plus UI zoom) and manual screen-reader speech output are
@@ -76,6 +82,13 @@ REQUIRED_VIEWPORTS = (
     ("640x400_zoom200_proxy", 640, 400, 2, True),
 )
 
+REQUIRED_PERSISTENCE_BOOLS = (
+    "mixedHasEditedDraft",
+    "mixedChecklistDone",
+    "lockedPreserved",
+    "v3Preserved",
+)
+
 FORBIDDEN_KEYS = frozenset({
     "title",
     "body",
@@ -88,6 +101,58 @@ FORBIDDEN_KEYS = frozenset({
     "imageBase64",
     "dataUrl",
 })
+
+IDB_INSTRUMENT_JS = """
+(() => {
+  window.__c45IdbWrites = 0;
+  window.__c45ReadDelayMs = 0;
+  const origPut = IDBObjectStore.prototype.put;
+  const origAdd = IDBObjectStore.prototype.add;
+  const origDel = IDBObjectStore.prototype.delete;
+  const origClr = IDBObjectStore.prototype.clear;
+  const origGetAll = IDBObjectStore.prototype.getAll;
+  const origGet = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.put = function(...args) { window.__c45IdbWrites++; return origPut.apply(this, args); };
+  IDBObjectStore.prototype.add = function(...args) { window.__c45IdbWrites++; return origAdd.apply(this, args); };
+  IDBObjectStore.prototype.delete = function(...args) { window.__c45IdbWrites++; return origDel.apply(this, args); };
+  IDBObjectStore.prototype.clear = function(...args) { window.__c45IdbWrites++; return origClr.apply(this, args); };
+  const wrapRead = (orig) => function(...args) {
+    const req = orig.apply(this, args);
+    const delay = window.__c45ReadDelayMs || 0;
+    if (delay > 0 && req && !req.__c45Wrapped) {
+      req.__c45Wrapped = true;
+      let savedOnSuccess = null;
+      const listeners = [];
+      const origAddEv = req.addEventListener.bind(req);
+      req.addEventListener = (type, fn, opts) => {
+        if (type === 'success') {
+          listeners.push(fn);
+          return origAddEv('success', (ev) => setTimeout(() => fn.call(req, ev), delay), opts);
+        }
+        return origAddEv(type, fn, opts);
+      };
+      const desc = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'onsuccess');
+      if (desc && desc.set) {
+        Object.defineProperty(req, 'onsuccess', {
+          configurable: true,
+          get: () => savedOnSuccess,
+          set: (fn) => {
+            savedOnSuccess = fn;
+            if (typeof fn === 'function') {
+              desc.set.call(req, (ev) => setTimeout(() => fn.call(req, ev), delay));
+            } else {
+              desc.set.call(req, fn);
+            }
+          },
+        });
+      }
+    }
+    return req;
+  };
+  IDBObjectStore.prototype.getAll = wrapRead(origGetAll);
+  IDBObjectStore.prototype.get = wrapRead(origGet);
+})()
+"""
 
 
 def _sha256_file(path: Path) -> str:
@@ -104,6 +169,10 @@ def _is_hex(value: object, length: int) -> bool:
     return all(c in "0123456789abcdefABCDEF" for c in value)
 
 
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _git_output(args: list[str]) -> str:
     return subprocess.check_output(
         ["git", *args], cwd=ROOT, text=True, timeout=10
@@ -117,8 +186,23 @@ def _resolve_source_head() -> str:
     return _git_output(["rev-parse", "HEAD"])
 
 
-def _resolve_source_tree() -> str:
-    return _git_output(["rev-parse", "HEAD^{tree}"])
+def _resolve_source_tree(commit: str | None = None) -> str:
+    ref = f"{commit}^{{tree}}" if commit else "HEAD^{tree}"
+    return _git_output(["rev-parse", ref])
+
+
+def _try_resolve_git_tree(commit: str) -> str | None:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", f"{commit}^{{tree}}"],
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+        return out if _is_hex(out, 40) else None
+    except Exception:
+        return None
 
 
 def _make_receipt(
@@ -140,6 +224,34 @@ def _make_receipt(
     }
 
 
+def verify_build_receipt(
+    receipt: object,
+    *,
+    web_dir: Path,
+    probe_js: Path,
+    harness_path: Path,
+    expected_source_head: str,
+    expected_source_tree: str,
+) -> dict[str, object]:
+    if not isinstance(receipt, dict):
+        raise ValueError("buildReceipt must be an object")
+    if not _is_int(receipt.get("version")) or receipt.get("version") != RECEIPT_VERSION:
+        raise ValueError("invalid buildReceipt version")
+    if receipt.get("sourceCommit") != expected_source_head:
+        raise ValueError("buildReceipt sourceCommit mismatch")
+    if receipt.get("sourceTree") != expected_source_tree:
+        raise ValueError("buildReceipt sourceTree mismatch")
+    if receipt.get("dartDefine") != BUILD_DART_DEFINE:
+        raise ValueError("invalid buildReceipt dartDefine")
+    if _sha256_file(web_dir / "main.dart.js") != receipt.get("bundleSha256"):
+        raise ValueError("bundleSha256 mismatch")
+    if _sha256_file(probe_js) != receipt.get("probeSha256"):
+        raise ValueError("probeSha256 mismatch")
+    if _sha256_file(harness_path) != receipt.get("harnessSha256"):
+        raise ValueError("harnessSha256 mismatch")
+    return receipt
+
+
 def _walk_keys(obj: object) -> set[str]:
     keys: set[str] = set()
     if isinstance(obj, dict):
@@ -152,12 +264,19 @@ def _walk_keys(obj: object) -> set[str]:
     return keys
 
 
+def _require_str_contains(ax: dict[str, object], key: str, needle: str) -> None:
+    val = ax.get(key)
+    if not isinstance(val, str) or needle.lower() not in val.lower():
+        raise ValueError(f"axSummary.{key} must contain {needle!r}, got {val!r}")
+
+
 def verify_report(
     report: object,
     *,
     expected_source_head: str | None = None,
+    expected_source_tree: str | None = None,
 ) -> bool:
-    if not isinstance(report, dict) or report.get("version") != 1:
+    if not isinstance(report, dict) or not _is_int(report.get("version")) or report.get("version") != 1:
         raise ValueError("invalid report version")
     if report.get("outcome") != "passed":
         raise ValueError("overall outcome not passed")
@@ -171,12 +290,23 @@ def verify_report(
     receipt = report.get("buildReceipt")
     if not isinstance(receipt, dict):
         raise ValueError("missing buildReceipt")
-    if receipt.get("version") != RECEIPT_VERSION or isinstance(receipt.get("version"), bool):
+    if not _is_int(receipt.get("version")) or receipt.get("version") != RECEIPT_VERSION:
         raise ValueError("invalid buildReceipt version")
     if receipt.get("sourceCommit") != actual_head:
         raise ValueError("buildReceipt sourceCommit mismatch")
-    if not _is_hex(receipt.get("sourceTree"), 40):
+    actual_tree = receipt.get("sourceTree")
+    if not _is_hex(actual_tree, 40):
         raise ValueError("invalid buildReceipt sourceTree")
+    top_tree = report.get("sourceTree")
+    if top_tree != actual_tree:
+        raise ValueError(f"sourceTree mismatch: top={top_tree!r}, receipt={actual_tree!r}")
+    resolved_tree = expected_source_tree
+    if resolved_tree is None and expected_source_head is not None:
+        resolved_tree = _try_resolve_git_tree(expected_source_head)
+    if resolved_tree is not None and actual_tree != resolved_tree:
+        raise ValueError(
+            f"sourceTree mismatch: expected {resolved_tree}, got {actual_tree!r}"
+        )
     for key in ("bundleSha256", "probeSha256", "harnessSha256"):
         if not _is_hex(receipt.get(key), 64):
             raise ValueError(f"invalid buildReceipt {key}")
@@ -193,24 +323,101 @@ def verify_report(
     viewports = report.get("viewportMatrix")
     if not isinstance(viewports, list):
         raise ValueError("missing viewportMatrix")
-    by_label = {
-        entry.get("label"): entry for entry in viewports if isinstance(entry, dict)
+    expected_map = {
+        label: (width, height, dpr, is_proxy)
+        for label, width, height, dpr, is_proxy in REQUIRED_VIEWPORTS
     }
-    for label, width, height, dpr, is_proxy in REQUIRED_VIEWPORTS:
-        entry = by_label.get(label)
+    seen_labels: set[str] = set()
+    for entry in viewports:
         if not isinstance(entry, dict):
-            raise ValueError(f"missing viewport entry: {label}")
-        if entry.get("width") != width or entry.get("height") != height:
-            raise ValueError(f"viewport dimensions mismatch for {label}")
-        if entry.get("deviceScaleFactor") != dpr:
+            raise ValueError("viewport entry must be an object")
+        label = entry.get("label")
+        if not isinstance(label, str) or label not in expected_map:
+            raise ValueError(f"unexpected viewport entry: {label!r}")
+        if label in seen_labels:
+            raise ValueError(f"duplicate viewport entry: {label}")
+        seen_labels.add(label)
+        width, height, dpr, is_proxy = expected_map[label]
+        if not _is_int(entry.get("width")) or entry.get("width") != width:
+            raise ValueError(f"viewport width mismatch for {label}")
+        if not _is_int(entry.get("height")) or entry.get("height") != height:
+            raise ValueError(f"viewport height mismatch for {label}")
+        if not _is_int(entry.get("deviceScaleFactor")) or entry.get("deviceScaleFactor") != dpr:
             raise ValueError(f"viewport dpr mismatch for {label}")
         if entry.get("zoomProxy") is not is_proxy:
             raise ValueError(f"viewport zoomProxy flag mismatch for {label}")
         if entry.get("passed") is not True:
             raise ValueError(f"viewport did not pass: {label}")
+        if entry.get("activeQueryVisible") is not True:
+            raise ValueError(f"viewport activeQueryVisible must be true for {label}")
+        overflow = entry.get("horizontalOverflowPx")
+        if not _is_int(overflow) or overflow != 0:
+            raise ValueError(f"viewport horizontalOverflowPx must be 0 for {label}, got {overflow!r}")
+        if not isinstance(entry.get("focusBeforeRefocus"), str):
+            raise ValueError(f"viewport focusBeforeRefocus must be a string for {label}")
+    if seen_labels != set(expected_map):
+        missing = sorted(set(expected_map) - seen_labels)
+        raise ValueError(f"missing viewport entries: {missing}")
+
+    ax = report.get("axSummary")
+    if not isinstance(ax, dict):
+        raise ValueError("missing axSummary")
+    for bool_key in (
+        "headerHeadingRoleFound",
+        "lockedLeakFree",
+        "pinnedSwitchFound",
+        "importantSwitchFound",
+        "viewerZoomedIn",
+        "viewerResetToFit",
+        "removeCancelFocused",
+        "removeCancelPreservedImage",
+        "bodyValueCapturedBeforeResize",
+        "bodyRetainedAfterResize",
+        "bodySelectionPreservedAfterResize",
+        "activeQueryPreservedDuringResize",
+        "searchAndViewDigestUnchanged",
+        "reducedMotionQueryMatches",
+        "reducedMotionBusyLabelVisible",
+        "reducedMotionProgressRoleAbsent",
+    ):
+        if ax.get(bool_key) is not True:
+            raise ValueError(f"axSummary.{bool_key} must be true, got {ax.get(bool_key)!r}")
+    if ax.get("pinnedSwitchChecked") not in ("true", True):
+        raise ValueError(f"axSummary.pinnedSwitchChecked invalid: {ax.get('pinnedSwitchChecked')!r}")
+    if not _is_int(ax.get("imageButtonCount")) or ax.get("imageButtonCount") != 1:
+        raise ValueError(f"axSummary.imageButtonCount must be 1, got {ax.get('imageButtonCount')!r}")
+    if not _is_int(ax.get("searchAndViewWriteCount")) or ax.get("searchAndViewWriteCount") != 0:
+        raise ValueError(
+            f"axSummary.searchAndViewWriteCount must be 0, got {ax.get('searchAndViewWriteCount')!r}"
+        )
+    _require_str_contains(ax, "focusAfterDesktopHelp", "shortcuts")
+    _require_str_contains(ax, "focusAfterNarrowHelp", "keyboard shortcuts")
+    narrow_name = ax.get("narrowShortcutsAxName")
+    if not isinstance(narrow_name, str) or narrow_name.strip().lower() != "keyboard shortcuts":
+        raise ValueError(
+            f"axSummary.narrowShortcutsAxName must equal 'keyboard shortcuts', got {narrow_name!r}"
+        )
+    _require_str_contains(ax, "endFocus", "a11y checklist note")
+    _require_str_contains(ax, "homeFocus", "a11y mixed note")
+    _require_str_contains(ax, "focusAfterViewer", "activate to view and zoom")
+    if not isinstance(ax.get("focusBeforeRefocusAfterResize"), str):
+        raise ValueError("axSummary.focusBeforeRefocusAfterResize must be a string")
+
+    persistence = report.get("persistenceSummary")
+    if not isinstance(persistence, dict):
+        raise ValueError("missing persistenceSummary")
+    for bool_key in REQUIRED_PERSISTENCE_BOOLS:
+        if persistence.get(bool_key) is not True:
+            raise ValueError(
+                f"persistenceSummary.{bool_key} must be true, got {persistence.get(bool_key)!r}"
+            )
+    if not _is_int(persistence.get("mixedImageCount")) or persistence.get("mixedImageCount") != 1:
+        raise ValueError("persistenceSummary.mixedImageCount must be 1")
+    if not _is_int(persistence.get("mixedTagCount")) or persistence.get("mixedTagCount") != 1:
+        raise ValueError("persistenceSummary.mixedTagCount must be 1")
 
     api_calls = report.get("apiRequestCount")
-    if not isinstance(api_calls, int) or isinstance(api_calls, bool) or api_calls != 0:
+    if not _is_int(api_calls) or api_calls != 0:
         raise ValueError(f"expected zero API calls, got {api_calls!r}")
     if report.get("cloudEnabled") is not False:
         raise ValueError("cloudEnabled must be false")
@@ -270,7 +477,6 @@ def _click_ax_node(ws: c43._CdpWs, needle: str, *, role: str | None = None) -> b
     box_res = ws.send_json("DOM.getBoxModel", {"backendNodeId": backend_id})
     model = box_res.get("result", {}).get("model")
     if not isinstance(model, dict) or not isinstance(model.get("content"), list):
-        # Fallback: focus + Enter via CDP DOM.focus.
         ws.send_json("DOM.focus", {"backendNodeId": backend_id})
         time.sleep(0.1)
         c43._key(ws, "Enter", "Enter", 13)
@@ -278,10 +484,7 @@ def _click_ax_node(ws: c43._CdpWs, needle: str, *, role: str | None = None) -> b
     quad = model["content"]
     cx = (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0
     cy = (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0
-    ws.send_json(
-        "Input.dispatchMouseEvent",
-        {"type": "mouseMoved", "x": cx, "y": cy},
-    )
+    ws.send_json("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
     ws.send_json(
         "Input.dispatchMouseEvent",
         {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1},
@@ -297,6 +500,36 @@ def _click_ax_node(ws: c43._CdpWs, needle: str, *, role: str | None = None) -> b
 def _type_text(ws: c43._CdpWs, text: str) -> None:
     ws.send_json("Input.insertText", {"text": text})
     time.sleep(0.15)
+
+
+def _eval_value(ws: c43._CdpWs, expression: str) -> object:
+    res = ws.send_json(
+        "Runtime.evaluate",
+        {"expression": expression, "returnByValue": True},
+    )
+    return res.get("result", {}).get("result", {}).get("value")
+
+
+def _selection_tuple(ws: c43._CdpWs) -> list[int] | None:
+    val = _eval_value(
+        ws,
+        """(() => {
+          const el = document.activeElement;
+          if (!el || typeof el.selectionStart !== 'number') return null;
+          return [el.selectionStart, el.selectionEnd];
+        })()""",
+    )
+    if isinstance(val, list) and len(val) == 2 and all(_is_int(x) for x in val):
+        return val
+    return None
+
+
+def _horizontal_overflow_px(ws: c43._CdpWs) -> int:
+    val = _eval_value(
+        ws,
+        "Math.max(0, Math.round(document.documentElement.scrollWidth - document.documentElement.clientWidth))",
+    )
+    return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else -1
 
 
 def _set_viewport(ws: c43._CdpWs, width: int, height: int, dpr: int = 1) -> None:
@@ -323,7 +556,12 @@ def _run_proof() -> dict[str, object]:
     if not dart or not flutter:
         raise RuntimeError("dart and flutter executables must be on PATH")
     source_head = _resolve_source_head()
-    source_tree = _resolve_source_tree()
+    source_tree = _resolve_source_tree(source_head)
+    actual_head = _git_output(["rev-parse", "HEAD"])
+    if source_head != actual_head:
+        raise RuntimeError(
+            f"Checkout HEAD ({actual_head}) does not match ATOMIC_WEB_SOURCE_HEAD ({source_head})"
+        )
     harness_path = Path(__file__).resolve()
 
     with c43._disposable_dir() as temp:
@@ -358,11 +596,20 @@ def _run_proof() -> dict[str, object]:
             source_head=source_head,
             source_tree=source_tree,
         )
+        verify_build_receipt(
+            receipt,
+            web_dir=app_out,
+            probe_js=probe_js,
+            harness_path=harness_path,
+            expected_source_head=source_head,
+            expected_source_tree=source_tree,
+        )
 
         lock = threading.Lock()
         api_hits: list[str] = []
         probe_events: dict[str, threading.Event] = {
             "seed": threading.Event(),
+            "digest": threading.Event(),
             "inspect": threading.Event(),
         }
         probe_results: dict[str, dict[str, object]] = {}
@@ -395,7 +642,7 @@ def _run_proof() -> dict[str, object]:
                 if parsed.path == "/probe.js":
                     self._send(200, probe_bytes, "text/javascript")
                     return
-                if parsed.path in ("/seed", "/inspect"):
+                if parsed.path in ("/seed", "/digest", "/inspect"):
                     self._send(
                         200,
                         b'<!doctype html><script src="/probe.js"></script>',
@@ -441,6 +688,7 @@ def _run_proof() -> dict[str, object]:
         scenarios = {name: False for name in REQUIRED_SCENARIOS}
         viewport_matrix: list[dict[str, object]] = []
         ax_summary: dict[str, object] = {}
+        persistence_summary: dict[str, object] = {}
 
         def launch(url: str, dbg_port: int | None = None) -> subprocess.Popen:
             args = [
@@ -473,6 +721,7 @@ def _run_proof() -> dict[str, object]:
 
         try:
             wait_probe("seed")
+            digest_before = wait_probe("digest").get("digest")
 
             dbg = c43.free_port()
             proc = launch(f"http://127.0.0.1:{port}/", dbg)
@@ -483,16 +732,47 @@ def _run_proof() -> dict[str, object]:
                     ws.send_json("Page.enable")
                     ws.send_json("DOM.enable")
                     ws.send_json("Accessibility.enable")
+                    ws.send_json("Page.addScriptToEvaluateOnNewDocument", {"source": IDB_INSTRUMENT_JS})
                     ws.send_json(
                         "Emulation.setEmulatedMedia",
                         {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]},
                     )
+                    # Navigate once more so the IDB observer runs before app startup.
+                    ws.send_json("Page.navigate", {"url": f"http://127.0.0.1:{port}/"})
                     _set_viewport(ws, 1280, 800, 1)
 
                     initial_ax = c43._wait_ax(ws, ("offline workspace", "a11y mixed note"))
-                    scenarios["reduced_motion_emulation"] = "offline workspace" in initial_ax
+                    reduced_match = _eval_value(
+                        ws, "window.matchMedia('(prefers-reduced-motion: reduce)').matches === true"
+                    ) is True
 
-                    # 1. Header heading role + Shortcuts dialog open/close + focus return.
+                    # Observe real reduced-motion static busy status during a delayed Refresh read.
+                    _eval_value(ws, "window.__c45ReadDelayMs = 600")
+                    _click_ax_node(ws, "refresh", role="button")
+                    busy_label_seen = False
+                    progressbar_seen = False
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        nodes = c43._ax_nodes(ws)
+                        if any(_node_role(n) == "progressbar" for n in nodes):
+                            progressbar_seen = True
+                        if any("refreshing local notes" in _node_name(n).lower() for n in nodes):
+                            busy_label_seen = True
+                            break
+                        time.sleep(0.05)
+                    _eval_value(ws, "window.__c45ReadDelayMs = 0")
+                    c43._wait_ax(ws, ("refreshed from this browser.",))
+                    ax_summary["reducedMotionQueryMatches"] = reduced_match
+                    ax_summary["reducedMotionBusyLabelVisible"] = busy_label_seen
+                    ax_summary["reducedMotionProgressRoleAbsent"] = not progressbar_seen
+                    scenarios["reduced_motion_emulation"] = (
+                        "offline workspace" in initial_ax
+                        and reduced_match
+                        and busy_label_seen
+                        and not progressbar_seen
+                    )
+
+                    # 1. Header heading role + Shortcuts dialog open/close + single narrow AX name.
                     heading_node = _find_ax_node(ws, "offline workspace", role="heading")
                     c43._require_tab(ws, "shortcuts", max_tabs=40)
                     c43._key(ws, "Enter", "Enter", 13)
@@ -502,21 +782,25 @@ def _run_proof() -> dict[str, object]:
                     focus_after_desktop_help = c43._focused_ax_name(ws).lower()
                     _set_viewport(ws, 320, 568, 1)
                     time.sleep(0.25)
+                    narrow_btn = _find_ax_node(ws, "keyboard shortcuts", role="button")
+                    narrow_name = _node_name(narrow_btn) if narrow_btn else ""
                     narrow_help_opened = _click_ax_node(ws, "keyboard shortcuts", role="button")
                     if narrow_help_opened:
                         c43._wait_ax(ws, ("keyboard shortcuts", "close"))
                         c43._key(ws, "Escape", "Escape", 27)
-                        time.sleep(0.2)
+                        time.sleep(0.25)
                     focus_after_narrow_help = c43._focused_ax_name(ws).lower()
                     _set_viewport(ws, 1280, 800, 1)
                     ax_summary["headerHeadingRoleFound"] = heading_node is not None
                     ax_summary["focusAfterDesktopHelp"] = focus_after_desktop_help
                     ax_summary["focusAfterNarrowHelp"] = focus_after_narrow_help
+                    ax_summary["narrowShortcutsAxName"] = narrow_name
                     scenarios["header_heading_role_and_shortcuts"] = (
                         heading_node is not None
                         and "shortcuts" in focus_after_desktop_help
                         and narrow_help_opened
                         and "keyboard shortcuts" in focus_after_narrow_help
+                        and narrow_name.strip().lower() == "keyboard shortcuts"
                     )
 
                     # 2. Locked sentinel & unsupported v3 note stay out of AX tree & keyboard traversal.
@@ -533,25 +817,26 @@ def _run_proof() -> dict[str, object]:
                     c43._key(ws, "Home", "Home", 36)
                     time.sleep(0.2)
                     home_focus = c43._focused_ax_name(ws).lower()
+                    ax_summary["lockedLeakFree"] = no_secret_leak
+                    ax_summary["endFocus"] = end_focus
+                    ax_summary["homeFocus"] = home_focus
                     scenarios["keyboard_walkthrough_and_locked_skip"] = (
                         no_secret_leak
                         and "a11y checklist note" in end_focus
                         and "a11y mixed note" in home_focus
                     )
-                    ax_summary["endFocus"] = end_focus
-                    ax_summary["homeFocus"] = home_focus
 
-                    # 6. Empty search renders live-region message with zero writes.
+                    # 6. Empty search + matching query kept active while opening & viewing.
                     c43._require_textbox(ws, "search notes", max_tabs=40)
                     _type_text(ws, "no-such-match-c45")
                     empty_ax = c43._wait_ax(ws, ("no matching notes.",))
-                    scenarios["empty_search_and_zero_writes"] = "no matching notes." in empty_ax
-                    if not _click_ax_node(ws, "clear search", role="button"):
-                        c43._key(ws, "a", "KeyA", 65, modifiers=2)
-                        c43._key(ws, "Backspace", "Backspace", 8)
+                    _click_ax_node(ws, "clear search", role="button")
                     c43._wait_ax(ws, ("a11y mixed note",))
+                    c43._require_textbox(ws, "search notes", max_tabs=40)
+                    _type_text(ws, "A11y Mixed")
+                    time.sleep(0.2)
 
-                    # Open mixed note via keyboard/click and verify AX names & switch roles.
+                    # Open mixed note via keyboard and verify AX names & switch roles.
                     c43._require_tab(ws, "a11y mixed note", max_tabs=40)
                     c43._key(ws, "Enter", "Enter", 13)
                     editor_ax = c43._wait_ax(ws, ("edit mixed note", "move body up", "move text 2 up"))
@@ -582,7 +867,6 @@ def _run_proof() -> dict[str, object]:
                     # 5. Image viewer: open via keyboard, zoom in, Reset zoom button, Escape focus return, Remove cancel.
                     c43._require_tab(ws, "activate to view and zoom", max_tabs=40)
                     c43._key(ws, "Enter", "Enter", 13)
-                    opened_viewer = True
                     c43._wait_ax(ws, ("image · fit", "reset zoom"))
                     zoomed_in = _click_ax_node(ws, "zoom in", role="button")
                     time.sleep(0.25)
@@ -593,7 +877,6 @@ def _run_proof() -> dict[str, object]:
                     c43._key(ws, "Escape", "Escape", 27)
                     time.sleep(0.25)
                     focus_after_viewer = c43._focused_ax_name(ws).lower()
-                    # Reopen via keyboard and verify Remove image -> Cancel default -> Escape preserves image.
                     c43._key(ws, "Enter", "Enter", 13)
                     c43._wait_ax(ws, ("remove image",))
                     _click_ax_node(ws, "remove image", role="button")
@@ -602,27 +885,46 @@ def _run_proof() -> dict[str, object]:
                     c43._key(ws, "Escape", "Escape", 27)
                     time.sleep(0.25)
                     after_cancel_ax = c43._ax_text(ws)
+                    preserved_img = (
+                        "remove image?" not in after_cancel_ax
+                        and "activate to view and zoom" in after_cancel_ax
+                    )
                     ax_summary["viewerZoomedIn"] = zoomed_in and ("image · fit" not in zoomed_ax)
                     ax_summary["viewerResetToFit"] = reset_ok and ("image · fit" in reset_ax)
                     ax_summary["focusAfterViewer"] = focus_after_viewer
                     ax_summary["removeCancelFocused"] = cancel_focused
+                    ax_summary["removeCancelPreservedImage"] = preserved_img
                     scenarios["image_viewer_escape_and_remove_cancel"] = (
-                        opened_viewer
-                        and ax_summary["viewerZoomedIn"] is True
+                        ax_summary["viewerZoomedIn"] is True
                         and ax_summary["viewerResetToFit"] is True
                         and "activate to view and zoom" in focus_after_viewer
                         and cancel_focused
-                        and "remove image?" not in after_cancel_ax
-                        and "activate to view and zoom" in after_cancel_ax
+                        and preserved_img
                     )
 
-                    # 4. Dirty edit + checklist toggle + responsive matrix (incl. 479/480, 839/840, 200% proxy).
+                    # Read IDB write count directly after search + filter + viewer walkthrough.
+                    write_count_raw = _eval_value(ws, "window.__c45IdbWrites")
+                    write_count = int(write_count_raw) if _is_int(write_count_raw) else -1
+                    ax_summary["searchAndViewWriteCount"] = write_count
+                    digest_after_view = wait_probe("digest").get("digest")
+                    digest_unchanged = digest_before == digest_after_view and isinstance(digest_before, str)
+                    ax_summary["searchAndViewDigestUnchanged"] = digest_unchanged
+                    scenarios["empty_search_and_zero_writes"] = (
+                        "no matching notes." in empty_ax
+                        and write_count == 0
+                        and digest_unchanged
+                    )
+
+                    # 4. Dirty edit + checklist toggle + active query across responsive matrix (incl. 200% proxy).
                     _click_ax_node(ws, "item 1 complete", role="checkbox")
                     time.sleep(0.2)
                     c43._require_textbox(ws, "body", max_tabs=60)
                     _type_text(ws, " C45-RESIZE-OK")
-                    time.sleep(0.2)
+                    c43._key(ws, "ArrowLeft", "ArrowLeft", 37)
+                    c43._key(ws, "ArrowLeft", "ArrowLeft", 37)
+                    time.sleep(0.15)
                     body_before_resize = c43._focused_textbox_value(ws)
+                    selection_before = _selection_tuple(ws)
                     ax_summary["bodyValueCapturedBeforeResize"] = (
                         "c45-resize-ok" in body_before_resize.lower()
                     )
@@ -631,10 +933,23 @@ def _run_proof() -> dict[str, object]:
                     for label, width, height, dpr, is_proxy in REQUIRED_VIEWPORTS:
                         _set_viewport(ws, width, height, dpr)
                         vp_ax = c43._ax_text(ws)
+                        overflow_px = _horizontal_overflow_px(ws)
+                        focus_now = c43._focused_ax_name(ws).lower()
+                        search_node = _find_ax_node(ws, "search notes", role="textbox")
+                        # In narrow mobile editor mode the list pane is replaced by the editor;
+                        # confirm editor stays open + no overflow, and when wide confirm query persists.
+                        query_ok = True
+                        if width >= 840:
+                            q_val = ""
+                            if search_node and isinstance(search_node.get("value"), dict):
+                                q_val = str(search_node["value"].get("value", ""))
+                            query_ok = "a11y mixed" in q_val.lower() or "a11y mixed" in vp_ax
                         vp_ok = (
                             "edit mixed note" in vp_ax
                             and "offline workspace" in vp_ax
                             and "activate to view and zoom" in vp_ax
+                            and overflow_px == 0
+                            and query_ok
                         )
                         viewport_matrix.append(
                             {
@@ -643,20 +958,38 @@ def _run_proof() -> dict[str, object]:
                                 "height": height,
                                 "deviceScaleFactor": dpr,
                                 "zoomProxy": is_proxy,
+                                "horizontalOverflowPx": overflow_px,
+                                "activeQueryVisible": query_ok,
+                                "focusBeforeRefocus": focus_now,
                                 "passed": vp_ok,
                             }
                         )
                         if not vp_ok:
                             all_viewports_ok = False
 
-                    # Return to desktop, inspect focus, focus Body if needed, save with Ctrl+Enter, hard reload, and verify via /inspect.
+                    # Return to desktop: record focus loss BEFORE any refocus, check query & selection.
                     _set_viewport(ws, 1280, 800, 1)
-                    ax_summary["focusAfterResize"] = c43._focused_ax_name(ws).lower()
+                    focus_before_refocus = c43._focused_ax_name(ws).lower()
+                    ax_summary["focusBeforeRefocusAfterResize"] = focus_before_refocus
+                    search_after = _find_ax_node(ws, "search notes", role="textbox")
+                    q_after = ""
+                    if search_after and isinstance(search_after.get("value"), dict):
+                        q_after = str(search_after["value"].get("value", ""))
+                    query_after_ok = "a11y mixed" in q_after.lower()
+                    ax_summary["activeQueryPreservedDuringResize"] = query_after_ok
+
+                    selection_after = _selection_tuple(ws)
                     if "c45-resize-ok" not in c43._focused_textbox_value(ws).lower():
                         c43._require_textbox(ws, "body", max_tabs=60)
+                        selection_after = _selection_tuple(ws)
                     body_after_resize = c43._focused_textbox_value(ws)
                     ax_summary["bodyRetainedAfterResize"] = (
                         "c45-resize-ok" in body_after_resize.lower()
+                    )
+                    ax_summary["bodySelectionPreservedAfterResize"] = (
+                        selection_before is not None
+                        and selection_after is not None
+                        and selection_before == selection_after
                     )
                     c43._key(ws, "Enter", "Enter", 13, modifiers=2)
                     c43._wait_ax(ws, ("saved in this browser.",))
@@ -668,16 +1001,26 @@ def _run_proof() -> dict[str, object]:
                 c43._stop_proc(proc)
 
             inspected = wait_probe("inspect")
+            persistence_summary = {
+                "mixedHasEditedDraft": inspected.get("mixedHasEditedDraft") is True,
+                "mixedChecklistDone": inspected.get("mixedChecklistDone") is True,
+                "mixedImageCount": inspected.get("mixedImageCount"),
+                "mixedTagCount": inspected.get("mixedTagCount"),
+                "lockedPreserved": inspected.get("lockedPreserved") is True,
+                "v3Preserved": inspected.get("v3Preserved") is True,
+            }
             scenarios["responsive_breakpoints_and_zoom_proxy"] = (
                 all_viewports_ok
                 and ax_summary.get("bodyValueCapturedBeforeResize") is True
                 and ax_summary.get("bodyRetainedAfterResize") is True
-                and inspected.get("mixedHasEditedDraft") is True
-                and inspected.get("mixedChecklistDone") is True
-                and inspected.get("mixedImageCount") == 1
-                and inspected.get("mixedTagCount") == 1
-                and inspected.get("lockedPreserved") is True
-                and inspected.get("v3Preserved") is True
+                and ax_summary.get("bodySelectionPreservedAfterResize") is True
+                and ax_summary.get("activeQueryPreservedDuringResize") is True
+                and persistence_summary["mixedHasEditedDraft"] is True
+                and persistence_summary["mixedChecklistDone"] is True
+                and persistence_summary["mixedImageCount"] == 1
+                and persistence_summary["mixedTagCount"] == 1
+                and persistence_summary["lockedPreserved"] is True
+                and persistence_summary["v3Preserved"] is True
             )
 
             with lock:
@@ -688,6 +1031,7 @@ def _run_proof() -> dict[str, object]:
                 "version": 1,
                 "scope": "Real Chromium C45 accessibility and responsive local workspace proof",
                 "sourceHead": source_head,
+                "sourceTree": source_tree,
                 "buildReceipt": receipt,
                 "outcome": "passed" if all_passed else "failed",
                 "chromeVersion": c43._chrome_version(chrome),
@@ -697,22 +1041,16 @@ def _run_proof() -> dict[str, object]:
                 "zoomProxyNote": "640x400 dpr=2 emulates 200% effective CSS viewport; native browser UI zoom and screen-reader speech output remain manual checks.",
                 "viewportMatrix": viewport_matrix,
                 "axSummary": ax_summary,
+                "persistenceSummary": persistence_summary,
                 "scenarios": scenarios,
             }
             if not all_passed:
-                print(
-                    json.dumps(
-                        {
-                            "outcome": "failed",
-                            "scenarios": scenarios,
-                            "axSummary": ax_summary,
-                            "viewportMatrix": viewport_matrix,
-                        },
-                        indent=2,
-                    ),
-                    file=sys.stderr,
-                )
-            verify_report(report, expected_source_head=source_head)
+                print(json.dumps(report, indent=2), file=sys.stderr)
+            verify_report(
+                report,
+                expected_source_head=source_head,
+                expected_source_tree=source_tree,
+            )
             return report
         finally:
             server.shutdown()
