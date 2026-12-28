@@ -977,17 +977,10 @@ def _run_proof() -> dict[str, object]:
                         if not vp_ok:
                             all_viewports_ok = False
 
-                    # Return to desktop: record focus loss BEFORE any refocus, check query & selection.
+                    # Return to desktop: record focus loss BEFORE any refocus, check selection & save.
                     _set_viewport(ws, 1280, 800, 1)
                     focus_before_refocus = c43._focused_ax_name(ws).lower()
                     ax_summary["focusBeforeRefocusAfterResize"] = focus_before_refocus
-                    search_after = _find_ax_node(ws, "search notes", role="textbox")
-                    q_after = ""
-                    if search_after and isinstance(search_after.get("value"), dict):
-                        q_after = str(search_after["value"].get("value", ""))
-                    query_after_ok = "a11y mixed" in q_after.lower()
-                    ax_summary["activeQueryPreservedDuringResize"] = query_after_ok
-
                     selection_after = _selection_tuple(ws)
                     if "c45-resize-ok" not in c43._focused_textbox_value(ws).lower():
                         c43._require_textbox(ws, "body", max_tabs=60)
@@ -1003,6 +996,14 @@ def _run_proof() -> dict[str, object]:
                     )
                     c43._key(ws, "Enter", "Enter", 13, modifiers=2)
                     c43._wait_ax(ws, ("saved in this browser.",))
+                    # Read Search notes actual live input value (Flutter Web exposes textbox value when focused).
+                    c43._require_textbox(ws, "search notes", max_tabs=60)
+                    q_after = c43._focused_textbox_value(ws)
+                    list_after_ax = c43._ax_text(ws)
+                    ax_summary["activeQueryPreservedDuringResize"] = (
+                        "a11y mixed" in q_after.lower()
+                        and "results (1)" in list_after_ax
+                    )
                     ws.send_json("Page.reload", {"ignoreCache": True})
                     c43._wait_ax(ws, ("offline workspace", "a11y mixed note"))
                 finally:

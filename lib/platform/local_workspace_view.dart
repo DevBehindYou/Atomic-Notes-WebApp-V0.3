@@ -1069,16 +1069,17 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
         ? const <Widget>[]
         : <Widget>[
             compact
-                ? Semantics(
-                    button: true,
-                    label: 'Keyboard shortcuts',
-                    child: Tooltip(
-                      message: 'Keyboard shortcuts',
-                      excludeFromSemantics: true,
-                      child: IconButton(
-                        focusNode: _shortcutsButtonFocus,
-                        onPressed: _showShortcutsDialog,
-                        icon: const Icon(Icons.keyboard_outlined),
+                ? MergeSemantics(
+                    child: Semantics(
+                      label: 'Keyboard shortcuts',
+                      child: Tooltip(
+                        message: 'Keyboard shortcuts',
+                        excludeFromSemantics: true,
+                        child: IconButton(
+                          focusNode: _shortcutsButtonFocus,
+                          onPressed: _showShortcutsDialog,
+                          icon: const Icon(Icons.keyboard_outlined),
+                        ),
                       ),
                     ),
                   )
@@ -1095,17 +1096,17 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                     ),
                   ),
             compact
-                ? Semantics(
-                    button: true,
-                    enabled: !_busy,
-                    label: 'Refresh notes',
-                    child: Tooltip(
-                      message: 'Refresh notes',
-                      excludeFromSemantics: true,
-                      child: IconButton(
-                        focusNode: _refreshButtonFocus,
-                        onPressed: _busy ? null : _refresh,
-                        icon: const Icon(Icons.refresh),
+                ? MergeSemantics(
+                    child: Semantics(
+                      label: 'Refresh notes',
+                      child: Tooltip(
+                        message: 'Refresh notes',
+                        excludeFromSemantics: true,
+                        child: IconButton(
+                          focusNode: _refreshButtonFocus,
+                          onPressed: _busy ? null : _refresh,
+                          icon: const Icon(Icons.refresh),
+                        ),
                       ),
                     ),
                   )
@@ -1141,16 +1142,16 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     final titleRow = Row(
       children: <Widget>[
         if (showBack) ...<Widget>[
-          Semantics(
-            button: true,
-            enabled: !_busy,
-            label: 'Back to notes',
-            child: Tooltip(
-              message: 'Back to notes',
-              excludeFromSemantics: true,
-              child: IconButton(
-                onPressed: _busy ? null : () => _closeEditor(),
-                icon: const Icon(Icons.arrow_back),
+          MergeSemantics(
+            child: Semantics(
+              label: 'Back to notes',
+              child: Tooltip(
+                message: 'Back to notes',
+                excludeFromSemantics: true,
+                child: IconButton(
+                  onPressed: _busy ? null : () => _closeEditor(),
+                  icon: const Icon(Icons.arrow_back),
+                ),
               ),
             ),
           ),
