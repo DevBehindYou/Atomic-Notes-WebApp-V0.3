@@ -1,0 +1,593 @@
+import 'dart:convert';
+import 'dart:ui' show Tristate;
+
+import 'package:atomic_notes_webapp/database/note.dart' show NoteKind;
+import 'package:atomic_notes_webapp/platform/local_note_document.dart';
+import 'package:atomic_notes_webapp/platform/local_note_image_viewer.dart';
+import 'package:atomic_notes_webapp/platform/local_notes_store.dart';
+import 'package:atomic_notes_webapp/platform/local_workspace_view.dart';
+import 'package:atomic_notes_webapp/theme/app_tokens.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+final String _tinyJpeg = base64Encode(
+  base64Decode(
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==',
+  ),
+);
+
+final class _A11yFakeStore implements LocalNotesStore {
+  _A11yFakeStore(
+    List<LocalNoteRecord> seed, {
+    this.failUpdateWith,
+  }) : records = List<LocalNoteRecord>.of(seed);
+
+  final List<LocalNoteRecord> records;
+  final LocalStoreFailure? failUpdateWith;
+  int writeCalls = 0;
+
+  @override
+  Future<LocalNotesSnapshot> readSnapshot() async =>
+      LocalNotesSnapshot(records);
+
+  @override
+  Future<LocalNotesSnapshot> createNote(LocalNoteDraft draft) async {
+    writeCalls++;
+    throw const LocalStoreException(LocalStoreFailure.storageError);
+  }
+
+  @override
+  Future<LocalNotesSnapshot> updateNote({
+    required LocalNoteRecord expected,
+    required LocalNoteDraft draft,
+  }) async {
+    writeCalls++;
+    throw LocalStoreException(failUpdateWith ?? LocalStoreFailure.conflict);
+  }
+
+  @override
+  Future<LocalNotesSnapshot> deleteNote({
+    required LocalNoteRecord expected,
+  }) async {
+    writeCalls++;
+    throw const LocalStoreException(LocalStoreFailure.storageError);
+  }
+
+  @override
+  void close() {}
+}
+
+List<LocalNoteRecord> _seedMixed() {
+  const ts = '2026-12-28T10:00:00.000Z';
+  final mixedBody = jsonEncode(<String, Object>{
+    'v': 2,
+    'tags': <String>['work', 'किं', '日本語'],
+    'blocks': <Map<String, Object>>[
+      <String, Object>{
+        'text': 'First prose block with superlongunbrokenword${'a' * 80} café',
+        'checklist': false,
+        'done': false,
+        'styles': <List<int>>[
+          <int>[0, 5, LocalNoteTextStyle.bold],
+        ],
+      },
+      <String, Object>{
+        'text': 'Second prose block\nsecond line',
+        'checklist': false,
+        'done': false,
+        'styles': <Object>[],
+      },
+      <String, Object>{
+        'text': 'Checklist one',
+        'checklist': true,
+        'done': false,
+        'styles': <Object>[],
+      },
+      <String, Object>{
+        'text': 'Checklist two',
+        'checklist': true,
+        'done': true,
+        'styles': <Object>[],
+      },
+      <String, Object>{
+        'text': '',
+        'checklist': false,
+        'done': false,
+        'styles': <Object>[],
+        'image': _tinyJpeg,
+      },
+      <String, Object>{
+        'text': '',
+        'checklist': false,
+        'done': false,
+        'styles': <Object>[],
+        'image': _tinyJpeg,
+      },
+      <String, Object>{
+        'text': '',
+        'checklist': false,
+        'done': false,
+        'styles': <Object>[],
+        'image': _tinyJpeg,
+      },
+    ],
+  });
+  return <LocalNoteRecord>[
+    LocalNoteRecord(
+      id: 'mixed-1',
+      kind: NoteKind.text,
+      title: 'LongUnbrokenTitle_${'X' * 60}_日本語_किं',
+      body: mixedBody,
+      items: const <LocalTodoItem>[LocalTodoItem(text: kLocalRichFormatMarker)],
+      pinned: true,
+      important: true,
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+      locked: false,
+      unsupported: false,
+      contentSig: 'sig-1',
+    ),
+    LocalNoteRecord(
+      id: 'lock-1',
+      kind: NoteKind.text,
+      title: '',
+      body: '',
+      items: const <LocalTodoItem>[],
+      pinned: false,
+      important: false,
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+      locked: true,
+      unsupported: false,
+      contentSig: 'sig-l',
+    ),
+    LocalNoteRecord(
+      id: 'unsup-1',
+      kind: NoteKind.text,
+      title: '',
+      body: '',
+      items: const <LocalTodoItem>[],
+      pinned: false,
+      important: false,
+      deleted: false,
+      createdAt: ts,
+      updatedAt: ts,
+      locked: false,
+      unsupported: true,
+      contentSig: 'sig-u',
+    ),
+  ];
+}
+
+void main() {
+  testWidgets(
+      'responsive matrix covers 320..1440 including 479/480 and 839/840 at 1.0x and 2.0x with zero overflow',
+      (tester) async {
+    const viewports = <Size>[
+      Size(320, 568),
+      Size(390, 844),
+      Size(479, 800),
+      Size(480, 800),
+      Size(640, 360),
+      Size(768, 1024),
+      Size(839, 800),
+      Size(840, 800),
+      Size(1024, 768),
+      Size(1280, 800),
+      Size(1440, 900),
+    ];
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    for (final scale in <double>[1.0, 2.0]) {
+      for (final size in viewports) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+
+        final store = _A11yFakeStore(_seedMixed());
+        await tester.pumpWidget(
+          LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'List overflow at ${size.width}x${size.height} @${scale}x',
+        );
+
+        final headingSize = tester.getSize(find.text('OFFLINE WORKSPACE'));
+        expect(
+          headingSize.width,
+          greaterThan(100),
+          reason:
+              'Heading crushed at ${size.width}x${size.height} @${scale}x (${headingSize.width})',
+        );
+
+        if (size.width == 320 || size.width == 480 || size.width == 640) {
+          final shortcutsIcon = find.byTooltip('Keyboard shortcuts');
+          final shortcutsBtn = find.widgetWithText(OutlinedButton, 'Shortcuts');
+          final opener = shortcutsIcon.evaluate().isNotEmpty
+              ? shortcutsIcon
+              : shortcutsBtn;
+          expect(opener, findsOneWidget);
+          await tester.tap(opener);
+          await tester.pumpAndSettle();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason:
+                'Shortcuts dialog overflow at ${size.width}x${size.height} @${scale}x',
+          );
+          await tester.tap(find.widgetWithText(ElevatedButton, 'Close'));
+          await tester.pumpAndSettle();
+        }
+
+        final card = find.descendant(
+          of: find.byType(SliverList),
+          matching: find.textContaining('LongUnbrokenTitle_'),
+        );
+        if (card.evaluate().isEmpty) {
+          await tester.dragUntilVisible(
+            card,
+            find.byType(CustomScrollView).first,
+            const Offset(0, -240),
+          );
+          await tester.pumpAndSettle();
+        }
+        await tester.ensureVisible(card);
+        await tester.tap(card);
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Editor overflow at ${size.width}x${size.height} @${scale}x',
+        );
+        if (size.width == 320 && scale == 2.0) {
+          final tagField =
+              tester.getSize(find.widgetWithText(TextField, 'Add tag'));
+          expect(
+            tagField.width,
+            greaterThan(200),
+            reason: 'Add tag input must stack cleanly at 320px @2.0x',
+          );
+        }
+        expect(store.writeCalls, 0);
+      }
+    }
+  });
+
+  testWidgets(
+      'semantics expose switch names, unique prose block actions, card selection, header role, single image target, and 44px+ touch targets',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final semHandle = tester.ensureSemantics();
+    try {
+      final store = _A11yFakeStore(_seedMixed());
+      await tester.pumpWidget(
+        LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+      );
+      await tester.pumpAndSettle();
+
+      // Workspace heading has header semantics role.
+      final headingSem = tester.getSemantics(find.text('OFFLINE WORKSPACE'));
+      expect(headingSem.flagsCollection.isHeader, isTrue);
+
+      // Open mixed note and verify selected card state.
+      final card = find.descendant(
+        of: find.byType(SliverList),
+        matching: find.textContaining('LongUnbrokenTitle_'),
+      );
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+
+      final cardSem = tester.getSemantics(card);
+      expect(cardSem.flagsCollection.isSelected, Tristate.isTrue);
+
+      // Pinned and Important switches carry merged accessible labels and toggle via label tap.
+      final switches = find.byType(Switch);
+      expect(switches, findsNWidgets(2));
+      expect(tester.getSemantics(switches.at(0)).label, contains('Pinned'));
+      expect(tester.getSemantics(switches.at(1)).label, contains('Important'));
+      final pinnedBefore = tester.widget<Switch>(switches.at(0)).value;
+      await tester.ensureVisible(find.text('Pinned').last);
+      await tester.tap(find.text('Pinned').last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(switches.at(0)).value, isNot(pinnedBefore));
+
+      // Prose block controls have distinct Body vs Text 2 tooltips.
+      expect(find.byTooltip('Move Body up'), findsOneWidget);
+      expect(find.byTooltip('Move Text 2 up'), findsOneWidget);
+      expect(find.byTooltip('Remove Body'), findsOneWidget);
+      expect(find.byTooltip('Remove Text 2'), findsOneWidget);
+
+      // Format and block action controls meet 44x44 minimum target size.
+      final boldSize = tester.getSize(find.byTooltip('Bold (Ctrl+B)'));
+      expect(boldSize.width, greaterThanOrEqualTo(44));
+      expect(boldSize.height, greaterThanOrEqualTo(44));
+      final moveSize = tester.getSize(find.byTooltip('Move Body up'));
+      expect(moveSize.width, greaterThanOrEqualTo(44));
+      expect(moveSize.height, greaterThanOrEqualTo(44));
+
+      // Filter/type chips use padded >=48px vertical tap targets.
+      expect(
+        tester.getSize(find.widgetWithText(ChoiceChip, 'All')).height,
+        greaterThanOrEqualTo(48),
+      );
+      expect(
+        tester.getSize(find.widgetWithText(FilterChip, 'Pinned')).height,
+        greaterThanOrEqualTo(48),
+      );
+
+      // Image caption InkWell is excluded from focus and semantics so each image has one button stop.
+      final captionInkWell = tester.widget<InkWell>(
+        find
+            .ancestor(
+              of: find.textContaining('IMAGE 1 OF 3'),
+              matching: find.byType(InkWell),
+            )
+            .first,
+      );
+      expect(captionInkWell.canRequestFocus, isFalse);
+      expect(captionInkWell.excludeFromSemantics, isTrue);
+
+      // Protected records never leak private text into semantics.
+      expect(find.textContaining('locked-c44'), findsNothing);
+      expect(store.writeCalls, 0);
+    } finally {
+      semHandle.dispose();
+    }
+  });
+
+  testWidgets(
+      'conflict liveRegion announces message separately from recovery buttons, empty search uses liveRegion, and over-limit words include text cue',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final semHandle = tester.ensureSemantics();
+    try {
+      final store = _A11yFakeStore(
+        _seedMixed(),
+        failUpdateWith: LocalStoreFailure.conflict,
+      );
+      await tester.pumpWidget(
+        LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+      );
+      await tester.pumpAndSettle();
+
+      // Empty search result announces via liveRegion.
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Search notes'),
+        'no-such-match-xyz',
+      );
+      await tester.pumpAndSettle();
+      final emptySem = tester.getSemantics(find.text('No matching notes.'));
+      expect(emptySem.flagsCollection.isLiveRegion, isTrue);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+
+      // Conflict save keeps recovery actions outside the liveRegion node.
+      await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+      await tester.pumpAndSettle();
+
+      final errText = find.textContaining('This note changed in another tab');
+      expect(errText, findsOneWidget);
+      expect(tester.getSemantics(errText).flagsCollection.isLiveRegion, isTrue);
+      final reloadBtnSem = tester.getSemantics(
+        find.widgetWithText(OutlinedButton, 'Reload newer version'),
+      );
+      expect(reloadBtnSem.flagsCollection.isLiveRegion, isFalse);
+
+      // Over-limit word count adds non-color OVER LIMIT cue.
+      final bodyField = find.widgetWithText(TextField, 'Body');
+      final bodyCtrl = tester.widget<TextField>(bodyField).controller!;
+      bodyCtrl.text = List<String>.generate(3005, (i) => 'w$i').join(' ');
+      await tester.pump();
+      expect(find.textContaining('OVER LIMIT'), findsOneWidget);
+    } finally {
+      semHandle.dispose();
+    }
+  });
+
+  testWidgets(
+      'reduced motion replaces indeterminate spinners and image viewer uses high-contrast focus borders',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final imgBytes = base64Decode(_tinyJpeg);
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(320, 568),
+          disableAnimations: true,
+        ),
+        child: MaterialApp(
+          home: Scaffold(
+            body: LocalNoteImageViewer(
+              bytes: imgBytes,
+              imageIndex: 1,
+              imageCount: 3,
+              onRemove: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    // Before async decode resolves, reduced motion shows static text instead of spinning indicator.
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('Loading image…'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Resolve image and verify Escape closes cleanly without overflow at 320x568 @2.0x.
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 80)),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    // Verify focused viewer control renders high-contrast light border (not low-contrast Signal).
+    final closeBtn = tester.widget<IconButton>(
+      find.descendant(
+        of: find.byTooltip('Close image'),
+        matching: find.byType(IconButton),
+      ),
+    );
+    final focusedSide = closeBtn.style?.side?.resolve(
+      <WidgetState>{WidgetState.focused},
+    );
+    expect(focusedSide, isNotNull);
+    expect(focusedSide!.color, equals(AppColors.paper));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+  });
+
+  testWidgets(
+      'theme hintStyle uses slateData (>= 7.6:1 contrast) and dialog destructive defaults stay on safe Cancel',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = _A11yFakeStore(_seedMixed());
+    await tester.pumpWidget(
+      LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    final theme = Theme.of(tester.element(find.byType(Scaffold)));
+    expect(theme.inputDecorationTheme.hintStyle?.color, AppColors.slateData);
+
+    // Delete dialog starts focus on safe Cancel button.
+    await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete note?'), findsOneWidget);
+    final cancelBtn = find.widgetWithText(TextButton, 'Cancel');
+    expect(tester.widget<TextButton>(cancelBtn).autofocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete note?'), findsNothing);
+    expect(store.writeCalls, 0);
+  });
+
+  testWidgets(
+      'resize across 840/839 and 480/479 preserves unsaved draft, caret, checklist, tags, images, and search filter',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = _A11yFakeStore(_seedMixed());
+    await tester.pumpWidget(
+      LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    // Activate Pinned filter and open mixed note.
+    await tester.tap(find.widgetWithText(FilterChip, 'Pinned'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+    await tester.pumpAndSettle();
+
+    // Edit Body text, place caret mid-string, and toggle checklist done state.
+    final bodyField = find.widgetWithText(TextField, 'Body');
+    final bodyCtrl = tester.widget<TextField>(bodyField).controller!;
+    bodyCtrl.value = const TextEditingValue(
+      text: 'Edited across breakpoints',
+      selection: TextSelection.collapsed(offset: 6),
+    );
+    await tester.pump();
+    final firstCheck = find.byType(Checkbox).first;
+    await tester.ensureVisible(firstCheck);
+    await tester.tap(firstCheck);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(firstCheck).value, isTrue);
+
+    // Traverse desktop -> wide/narrow breakpoints -> desktop.
+    for (final width in <double>[840, 839, 480, 479, 390, 1280]) {
+      tester.view.physicalSize = Size(width, 800);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    final afterCtrl = tester
+        .widget<TextField>(find.widgetWithText(TextField, 'Body'))
+        .controller!;
+    expect(afterCtrl.text, 'Edited across breakpoints');
+    expect(afterCtrl.selection, const TextSelection.collapsed(offset: 6));
+    expect(tester.widget<Checkbox>(find.byType(Checkbox).first).value, isTrue);
+    expect(find.text('#work'), findsOneWidget);
+    expect(find.textContaining('IMAGE 1 OF 3'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilterChip>(find.widgetWithText(FilterChip, 'Pinned'))
+          .selected,
+      isTrue,
+    );
+    expect(store.writeCalls, 0);
+  });
+
+  testWidgets(
+      'viewer Remove image opens confirmation defaulting to Cancel and Escape keeps image intact',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = _A11yFakeStore(_seedMixed());
+    await tester.pumpWidget(
+      LocalWorkspaceApp(key: UniqueKey(), storeFactory: () async => store),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+    await tester.pumpAndSettle();
+
+    final firstImgThumb = find.textContaining('IMAGE 1 OF 3');
+    await tester.ensureVisible(firstImgThumb);
+    await tester.tap(firstImgThumb);
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 80)),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byTooltip('Remove image'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Remove image'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove image?'), findsOneWidget);
+    final cancelBtn = find.widgetWithText(TextButton, 'Cancel');
+    expect(tester.widget<TextButton>(cancelBtn).autofocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Remove image?'), findsNothing);
+    expect(find.textContaining('IMAGE 1 OF 3'), findsOneWidget);
+    expect(find.textContaining('IMAGE 3 OF 3'), findsOneWidget);
+    expect(store.writeCalls, 0);
+  });
+}

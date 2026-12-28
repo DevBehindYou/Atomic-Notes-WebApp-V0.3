@@ -162,3 +162,40 @@ inside the opt-in offline workspace (`ATOMIC_WEB_OFFLINE_WORKSPACE=true`):
     hashtags (with URL/Unicode boundary rules), and never matches raw JSON,
     format markers, style keys, base64, or `[Image]`. No per-tag chips appear
     on cards or filter strips.
+
+## Accessibility & Responsive Usability (C45)
+
+Applies strictly inside the opt-in offline workspace
+(`ATOMIC_WEB_OFFLINE_WORKSPACE=true`), keeping C44 caching, projection reuse,
+style caching, localized rebuilds, and memory-lifecycle assertions intact:
+
+- **Contrast (WCAG 2.2 AA targeted):**
+  - Input hint text uses `AppColors.slateData` (`#4A4D55`, `7.72:1` on paper /
+    `7.64:1` on `surfaceLow`, replacing `#76777B` at `4.08:1`).
+  - Unfocused filter/choice/tag chip borders use `AppColors.outline` (`4.08:1`
+    on paper / `4.47:1` on white, replacing `outlineVariant` at `1.55:1`).
+  - Image viewer focus rings and active loading indicator use `#F4F5F1`
+    (`17.98:1` on `#0A0B0D`, replacing `#3A2FF0` at `2.67:1`).
+- **Focus, semantics, and live regions:**
+  - `OFFLINE WORKSPACE` carries header semantics; note cards expose selected
+    state; `Pinned`/`Important` switches merge accessible labels with tap-on-
+    label toggling; prose block controls distinguish `Body` vs `Text 2`; each
+    image exposes a single view/zoom focus stop; format/block controls meet
+    `>= 44×44 px` and filter/choice chips use padded (`>= 48 px`) tap targets.
+  - Status, empty-search, tag-validation, and conflict banners attach
+    `liveRegion` strictly to message text (keeping recovery actions outside).
+  - Over-limit word counts add an error icon and sibling `OVER LIMIT` text cue
+    (plus combined semantic label) while preserving exact `count / limit` text.
+- **Reduced motion & responsive breakpoints:**
+  - Under `MediaQuery.disableAnimationsOf(context)` /
+    `prefers-reduced-motion: reduce`, indeterminate spinners switch to static
+    status/rule indicators and `themeAnimationDuration` is `Duration.zero`.
+  - Breakpoints verified at `320×568`, `390×844`, `479/480×800`, `640×360`,
+    `768×1024`, `839/840×800`, `1024×768`, `1280×800`, and `1440×900` (at
+    `1.0×` and `2.0×` text scale in VM tests). Header actions switch to compact
+    icons below `480 px` (or high text scale), stack below the heading at
+    intermediate widths, and Shortcuts/tag/switch layouts avoid overflow and
+    preserve unsaved drafts across resizes.
+- **Manual verification still pending:** manual TalkBack/VoiceOver/NVDA speech
+  output, physical keyboard/device checks, and native desktop browser UI zoom
+  (headless Chromium tests `640×400` at `dpr=2` as a 200% zoom proxy only).
