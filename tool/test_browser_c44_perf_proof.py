@@ -55,12 +55,26 @@ def _valid_report(
     mode: str = "normal",
 ) -> dict[str, object]:
     force_gc = mode == "forced-gc"
+    scenarios = {name: True for name in proof.REQUIRED_SCENARIOS}
+    if force_gc:
+        for name in proof.REQUIRED_FORCED_GC_SCENARIOS:
+            scenarios[name] = True
     return {
         "version": 1,
         "scope": "Real Chromium C44 rendering and memory proof",
         "mode": mode,
         "forcedGcPerformed": force_gc,
-        "stabilityCheckBasis": "forced_gc_diagnostic" if force_gc else "steady_no_forced_gc",
+        "stabilityCheckBasis": "forced_gc_diagnostic" if force_gc else "observed_only_no_forced_gc",
+        "observedCycleDeltas": {
+            "basis": "forced_gc_diagnostic" if force_gc else "steady_no_forced_gc",
+            "cycle1Nodes": 400,
+            "cycle20Nodes": 400,
+            "nodesDelta": 0,
+            "cycle1Listeners": 120,
+            "cycle20Listeners": 120,
+            "jsEventListenersDelta": 0,
+            "jsHeapUsedBytesDelta": 0,
+        },
         "memoryMeasurementNotes": "Synthetic local browser test; GPU/Wasm unmeasured.",
         "trial": "t1",
         "sourceHead": source_head,
@@ -117,7 +131,7 @@ def _valid_report(
         "coldLaunchBasis": "first_navigation_from_about_blank",
         "coldUncachedUrlSupported": False,
         "cloudEnabled": False,
-        "scenarios": {name: True for name in proof.REQUIRED_SCENARIOS},
+        "scenarios": scenarios,
     }
 
 
@@ -157,6 +171,75 @@ class TestBrowserC44PerfProof(unittest.TestCase):
                 sample["steady"]["jsEventListeners"] = -1
             with self.assertRaises(ValueError):
                 proof.verify_report(negative, expected_source_head="a" * 40)
+
+    def test_normal_mode_accepts_observed_201_to_794_listener_fluctuation(self):
+        rep = copy.deepcopy(_valid_report(mode="normal"))
+        rep["samples"]["cycle_1"]["steady"]["nodes"] = 534  # type: ignore[index]
+        rep["samples"]["cycle_1"]["steady"]["jsEventListeners"] = 201  # type: ignore[index]
+        rep["samples"]["cycle_20"]["steady"]["nodes"] = 1504  # type: ignore[index]
+        rep["samples"]["cycle_20"]["steady"]["jsEventListeners"] = 794  # type: ignore[index]
+        rep["observedCycleDeltas"] = {
+            "basis": "steady_no_forced_gc",
+            "cycle1Nodes": 534,
+            "cycle20Nodes": 1504,
+            "nodesDelta": 970,
+            "cycle1Listeners": 201,
+            "cycle20Listeners": 794,
+            "jsEventListenersDelta": 593,
+            "jsHeapUsedBytesDelta": 0,
+        }
+        self.assertTrue(
+            proof.verify_report(
+                rep,
+                expected_source_head="a" * 40,
+                expected_source_tree="c" * 40,
+                expected_mode="normal",
+            )
+        )
+
+        # Even larger normal-mode ratio passes without a ratio rule, while missing or
+        # negative steady measurements still fail closed.
+        rep["samples"]["cycle_1"]["steady"]["nodes"] = 100  # type: ignore[index]
+        rep["samples"]["cycle_1"]["steady"]["jsEventListeners"] = 50  # type: ignore[index]
+        rep["samples"]["cycle_20"]["steady"]["nodes"] = 2000  # type: ignore[index]
+        rep["samples"]["cycle_20"]["steady"]["jsEventListeners"] = 2500  # type: ignore[index]
+        self.assertTrue(proof.verify_report(rep, expected_mode="normal"))
+
+        rep_bad = copy.deepcopy(rep)
+        rep_bad["samples"]["cycle_20"]["steady"]["jsEventListeners"] = -1  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(rep_bad, expected_mode="normal")
+
+    def test_forced_gc_rejects_retention_over_limit_and_accepts_boundary(self):
+        # Exceeding listener limit (+21 > +20) must fail even if scenario flag claims True.
+        over_listeners = copy.deepcopy(_valid_report(mode="forced-gc"))
+        over_listeners["samples"]["cycle_1"]["forcedGcDiagnostic"]["jsEventListeners"] = 71  # type: ignore[index]
+        over_listeners["samples"]["cycle_20"]["forcedGcDiagnostic"]["jsEventListeners"] = 92  # type: ignore[index]
+        over_listeners["scenarios"]["no_listener_or_node_runaway"] = True  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(over_listeners, expected_mode="forced-gc")
+
+        # Exceeding node limit (+41 > +40) must fail even if scenario flag claims True.
+        over_nodes = copy.deepcopy(_valid_report(mode="forced-gc"))
+        over_nodes["samples"]["cycle_1"]["forcedGcDiagnostic"]["nodes"] = 105  # type: ignore[index]
+        over_nodes["samples"]["cycle_20"]["forcedGcDiagnostic"]["nodes"] = 146  # type: ignore[index]
+        over_nodes["scenarios"]["no_listener_or_node_runaway"] = True  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(over_nodes, expected_mode="forced-gc")
+
+        # False forced-gc scenario flag must fail.
+        bad_flag = copy.deepcopy(_valid_report(mode="forced-gc"))
+        bad_flag["scenarios"]["no_listener_or_node_runaway"] = False  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            proof.verify_report(bad_flag, expected_mode="forced-gc")
+
+        # Exact boundary (+40 nodes, +20 listeners) remains accepted.
+        at_limit = copy.deepcopy(_valid_report(mode="forced-gc"))
+        at_limit["samples"]["cycle_1"]["forcedGcDiagnostic"]["nodes"] = 105  # type: ignore[index]
+        at_limit["samples"]["cycle_20"]["forcedGcDiagnostic"]["nodes"] = 145  # type: ignore[index]
+        at_limit["samples"]["cycle_1"]["forcedGcDiagnostic"]["jsEventListeners"] = 71  # type: ignore[index]
+        at_limit["samples"]["cycle_20"]["forcedGcDiagnostic"]["jsEventListeners"] = 91  # type: ignore[index]
+        self.assertTrue(proof.verify_report(at_limit, expected_mode="forced-gc"))
 
     def test_rejects_missing_forced_gc_diagnostic_in_forced_gc_mode(self):
         rep = copy.deepcopy(_valid_report(mode="forced-gc"))

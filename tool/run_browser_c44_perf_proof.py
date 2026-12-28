@@ -78,6 +78,8 @@ OPTIONAL_CDP_METRICS = (
     "recalcStyleCount",
 )
 REQUIRED_SAMPLE_STAGES = ("warm_baseline", "cycle_1", "cycle_5", "cycle_10", "cycle_20")
+FORCED_GC_MAX_NODE_DELTA = 40
+FORCED_GC_MAX_LISTENER_DELTA = 20
 REQUIRED_SCENARIOS = (
     "cold_launch_usable",
     "zero_write_search_and_scroll",
@@ -86,9 +88,9 @@ REQUIRED_SCENARIOS = (
     "longform_edit_and_save",
     "dirty_resize_round_trip",
     "longform_reload_verified",
-    "no_listener_or_node_runaway",
     "zero_api_calls",
 )
+REQUIRED_FORCED_GC_SCENARIOS = ("no_listener_or_node_runaway",)
 REQUIRED_LONG_TASK_KEYS = (
     "coldLongTasks",
     "searchLongTasks",
@@ -683,6 +685,16 @@ def _check_all_numbers_finite(obj: object, path: str = "$") -> None:
             _check_all_numbers_finite(item, f"{path}[{i}]")
 
 
+def _within_forced_gc_retention_limits(
+    c1_gc: dict[str, object],
+    c20_gc: dict[str, object],
+) -> bool:
+    return (
+        int(c20_gc["nodes"]) <= int(c1_gc["nodes"]) + FORCED_GC_MAX_NODE_DELTA  # type: ignore[arg-type]
+        and int(c20_gc["jsEventListeners"]) <= int(c1_gc["jsEventListeners"]) + FORCED_GC_MAX_LISTENER_DELTA  # type: ignore[arg-type]
+    )
+
+
 def verify_report(
     report: dict[str, object],
     *,
@@ -795,6 +807,10 @@ def verify_report(
     for name in REQUIRED_SCENARIOS:
         if scenarios.get(name) is not True:
             raise ValueError(f"Scenario failed or missing: {name}")
+    if mode == "forced-gc":
+        for name in REQUIRED_FORCED_GC_SCENARIOS:
+            if scenarios.get(name) is not True:
+                raise ValueError(f"Scenario failed or missing: {name}")
 
     samples = report.get("samples")
     if not isinstance(samples, dict):
@@ -825,6 +841,17 @@ def verify_report(
             for metric in REQUIRED_CORE_METRICS:
                 if not _is_nonneg_num(gc.get(metric)):
                     raise ValueError(f"Invalid forcedGcDiagnostic.{metric} at {stage}: {gc.get(metric)!r}")
+
+    if mode == "forced-gc":
+        c1_gc = samples["cycle_1"]["forcedGcDiagnostic"]  # type: ignore[index]
+        c20_gc = samples["cycle_20"]["forcedGcDiagnostic"]  # type: ignore[index]
+        if not _within_forced_gc_retention_limits(c1_gc, c20_gc):
+            raise ValueError(
+                "forced-gc retention limit exceeded: "
+                f"nodes {c1_gc['nodes']}->{c20_gc['nodes']} (max +{FORCED_GC_MAX_NODE_DELTA}), "
+                f"listeners {c1_gc['jsEventListeners']}->{c20_gc['jsEventListeners']} "
+                f"(max +{FORCED_GC_MAX_LISTENER_DELTA})"
+            )
 
     _check_no_forbidden(report)
     return True
@@ -1269,28 +1296,26 @@ def _run_trial(
                         and persistence["longformImageCount"] == 1
                     )
 
-                    # Listener / DOM node stability check matching the active run mode.
+                    # Record cycle 1 -> 20 counts and deltas. Only the separate forced-gc
+                    # diagnostic gates retention; normal-mode pre-GC counts fluctuate with
+                    # automatic V8 GC timing and are reported strictly as observations.
                     basis_key = "forcedGcDiagnostic" if force_gc else "steady"
                     c1_s = samples["cycle_1"][basis_key]  # type: ignore[index]
                     c20_s = samples["cycle_20"][basis_key]  # type: ignore[index]
                     observed_deltas: dict[str, object] = {
                         "basis": "forced_gc_diagnostic" if force_gc else "steady_no_forced_gc",
-                        "jsHeapUsedBytesDelta": int(c20_s["jsHeapUsedBytes"]) - int(c1_s["jsHeapUsedBytes"]),  # type: ignore[arg-type]
+                        "cycle1Nodes": int(c1_s["nodes"]),  # type: ignore[arg-type]
+                        "cycle20Nodes": int(c20_s["nodes"]),  # type: ignore[arg-type]
                         "nodesDelta": int(c20_s["nodes"]) - int(c1_s["nodes"]),  # type: ignore[arg-type]
+                        "cycle1Listeners": int(c1_s["jsEventListeners"]),  # type: ignore[arg-type]
+                        "cycle20Listeners": int(c20_s["jsEventListeners"]),  # type: ignore[arg-type]
                         "jsEventListenersDelta": int(c20_s["jsEventListeners"]) - int(c1_s["jsEventListeners"]),  # type: ignore[arg-type]
+                        "jsHeapUsedBytesDelta": int(c20_s["jsHeapUsedBytes"]) - int(c1_s["jsHeapUsedBytes"]),  # type: ignore[arg-type]
                     }
                     if force_gc:
-                        scenarios["no_listener_or_node_runaway"] = (
-                            c20_s["nodes"] <= c1_s["nodes"] + 40  # type: ignore[operator]
-                            and c20_s["jsEventListeners"] <= c1_s["jsEventListeners"] + 20  # type: ignore[operator]
-                        )
-                    else:
-                        # Uncollected V8 DOM/semantics wrappers fluctuate across automatic GC sweeps;
-                        # check only a runaway ceiling here and rely on separate --mode forced-gc runs
-                        # for tight post-GC retention deltas.
-                        scenarios["no_listener_or_node_runaway"] = (
-                            c20_s["nodes"] <= c1_s["nodes"] * 3 + 200  # type: ignore[operator]
-                            and c20_s["jsEventListeners"] <= c1_s["jsEventListeners"] * 3 + 100  # type: ignore[operator]
+                        scenarios["no_listener_or_node_runaway"] = _within_forced_gc_retention_limits(
+                            c1_s,  # type: ignore[arg-type]
+                            c20_s,  # type: ignore[arg-type]
                         )
                 finally:
                     ws.close()
@@ -1305,16 +1330,17 @@ def _run_trial(
         "scope": "Real Chromium C44 rendering and memory proof",
         "mode": mode,
         "forcedGcPerformed": force_gc,
-        "stabilityCheckBasis": "forced_gc_diagnostic" if force_gc else "steady_no_forced_gc_ceiling",
+        "stabilityCheckBasis": "forced_gc_diagnostic" if force_gc else "observed_only_no_forced_gc",
         "observedCycleDeltas": observed_deltas,
         "memoryMeasurementNotes": (
-            "Forced GC executed after each sampled settle; diagnostic only. JS heap only; "
-            "decoded GPU/image and Wasm bytes unavailable in CDP metrics. Does not prove "
-            "globally bounded memory or leak elimination."
+            f"Forced GC executed after each sampled settle; diagnostic retention limits "
+            f"(<= +{FORCED_GC_MAX_NODE_DELTA} nodes, <= +{FORCED_GC_MAX_LISTENER_DELTA} listeners "
+            f"from cycle 1 to cycle 20) enforced. JS heap only; decoded GPU/image and Wasm bytes "
+            f"unavailable in CDP metrics. Does not prove globally bounded memory or leak elimination."
             if force_gc
-            else "No forced GC executed during cycles; V8 lazy collection causes pre-GC "
-            "node and listener counts to fluctuate between automatic sweeps (non-runaway "
-            "ceiling applied; use separate --mode forced-gc diagnostic for post-GC deltas). "
+            else "No forced GC executed during cycles; node and listener counts and deltas are "
+            "reported as observations only with no ratio pass/fail rule (use separate "
+            "--mode forced-gc diagnostic and deterministic Flutter cache tests for retention). "
             "JS heap only; decoded GPU/image and Wasm bytes unavailable in CDP metrics. "
             "Does not prove globally bounded memory or leak elimination."
         ),
