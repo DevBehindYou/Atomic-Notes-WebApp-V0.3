@@ -43,7 +43,11 @@ def _valid_report():
                 "passed": True,
                 "elapsedMs": 120.5,
                 "firstFailure": None,
-                "observations": {},
+                "observations": (
+                    {"backupUiExposed": False, "backupControlCount": 0}
+                    if name == "archive_continuity"
+                    else {}
+                ),
             }
             for name in REQUIRED_SCENARIOS
         ],
@@ -93,9 +97,12 @@ def _valid_report():
                 "outboxGuardRefused": True,
                 "rejectedRestorePreservedPrior": True,
                 "uiSourceIsolationOk": True,
+                "backupUiExposed": False,
+                "backupControlCount": 0,
                 "exportedRawImageBytes": 120,
             },
             "focusContinuity": {
+                "expectedSelection": [13, 13],
                 "boundaries": [
                     {
                         "height": h,
@@ -201,7 +208,27 @@ class BrowserC47E2eProofParserTest(unittest.TestCase):
             lambda d: d["persistence"]["archiveContinuity"].update(uiSourceIsolationOk=False),
             lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(activeTag="BODY"),
             lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(caretVisibleInViewport=False),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].pop("selection"),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(selection=[0, 0]),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(selection=[True, 13]),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(selection=[14, 13]),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(viewportTopPx=200, viewportBottomPx=100),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(viewportTopPx=100, viewportBottomPx=100),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(viewportTopPx=-1, viewportBottomPx=100),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(viewportTopPx=50, viewportBottomPx=300),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(viewportTopPx=float("nan"), viewportBottomPx=100),
+            lambda d: d["persistence"]["focusContinuity"]["boundaries"][3].update(viewportTopPx=50, viewportBottomPx=float("inf")),
+            lambda d: d["persistence"]["focusContinuity"].pop("expectedSelection"),
+            lambda d: d["persistence"]["focusContinuity"].update(recordCount=True),
+            lambda d: d["persistence"]["focusContinuity"].update(imageCount=True),
+            lambda d: d["persistence"]["focusContinuity"].update(tagCount=True),
             lambda d: d["persistence"]["focusContinuity"].update(hasFocusTypedText=False),
+            lambda d: d["persistence"]["archiveContinuity"].update(backupUiExposed=True),
+            lambda d: d["persistence"]["archiveContinuity"].update(backupControlCount=1),
+            lambda d: d["persistence"]["archiveContinuity"].update(backupControlCount=False),
+            lambda d: next(r for r in d["scenarioDetails"] if r["name"] == "archive_continuity")["observations"].update(backupUiExposed=True),
+            lambda d: next(r for r in d["scenarioDetails"] if r["name"] == "archive_continuity")["observations"].pop("backupUiExposed"),
+            lambda d: next(r for r in d["scenarioDetails"] if r["name"] == "archive_continuity")["observations"].update(backupControlCount=1),
         ]
         for idx, mutate in enumerate(mutations):
             bad = copy.deepcopy(_valid_report())
@@ -210,11 +237,26 @@ class BrowserC47E2eProofParserTest(unittest.TestCase):
                 verify_report(bad)
 
     def test_failed_cleanup_rejected_even_when_outcome_passed(self):
-        for field, val in (("verified", False), ("leakedProcesses", 1), ("leakedTempDirs", 1), ("spawnedProcesses", 0), ("disposableProfilesCreated", 4)):
+        for field, val in (
+            ("verified", False),
+            ("leakedProcesses", 1),
+            ("leakedTempDirs", 1),
+            ("spawnedProcesses", 0),
+            ("disposableProfilesCreated", 4),
+            ("disposableProfilesCleaned", 0),
+            ("disposableProfilesCleaned", 5),
+            ("disposableProfilesCleaned", 7),
+            ("disposableProfilesCleaned", -1),
+            ("disposableProfilesCleaned", True),
+        ):
             bad = _valid_report()
             bad["cleanup"][field] = val
-            with self.assertRaises(ValueError, msg=field):
+            with self.assertRaises(ValueError, msg=f"{field}={val!r}"):
                 verify_report(bad)
+        bad = _valid_report()
+        del bad["cleanup"]["disposableProfilesCleaned"]
+        with self.assertRaises(ValueError, msg="missing disposableProfilesCleaned"):
+            verify_report(bad)
 
     def test_api_cloud_external_and_forbidden_keys_rejected(self):
         bad = _valid_report()

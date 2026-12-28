@@ -46,6 +46,7 @@ import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -165,6 +166,24 @@ def _is_hex(value: object, length: int) -> bool:
 
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_number(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _is_valid_selection(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and _is_int(value[0])
+        and _is_int(value[1])
+        and 0 <= value[0] <= value[1]
+    )
 
 
 def _git_output(args: list[str]) -> str:
@@ -404,6 +423,15 @@ def verify_report(
             raise ValueError(f"scenarioDetails did not pass: {name}")
         if row.get("firstFailure") is not None:
             raise ValueError(f"scenarioDetails carries firstFailure on pass: {name}")
+        if name == "archive_continuity":
+            obs = row.get("observations")
+            if not isinstance(obs, dict) or obs.get("backupUiExposed") is not False:
+                raise ValueError("archive_continuity observations.backupUiExposed must be false")
+            bcount = obs.get("backupControlCount")
+            if not _is_int(bcount) or bcount != 0:
+                raise ValueError(
+                    f"archive_continuity observations.backupControlCount must be 0, got {bcount!r}"
+                )
     if seen != set(REQUIRED_SCENARIOS):
         raise ValueError(f"missing scenarioDetails entries: {sorted(set(REQUIRED_SCENARIOS) - seen)}")
 
@@ -478,12 +506,21 @@ def verify_report(
     ):
         if ar.get(k) is not True:
             raise ValueError(f"archiveContinuity.{k} must be true")
+    if ar.get("backupUiExposed") is not False:
+        raise ValueError("archiveContinuity.backupUiExposed must be false")
+    if not _is_int(ar.get("backupControlCount")) or ar["backupControlCount"] != 0:
+        raise ValueError("archiveContinuity.backupControlCount must be 0")
     if not _is_int(ar.get("exportedRawImageBytes")) or not (0 < ar["exportedRawImageBytes"] <= 60000):
         raise ValueError("archiveContinuity.exportedRawImageBytes invalid")
 
     fc = persistence.get("focusContinuity")
     if not isinstance(fc, dict):
         raise ValueError("missing persistence.focusContinuity")
+    expected_sel = fc.get("expectedSelection")
+    if not _is_valid_selection(expected_sel):
+        raise ValueError(
+            f"focusContinuity.expectedSelection must be 2 ordered nonnegative ints, got {expected_sel!r}"
+        )
     boundaries = fc.get("boundaries")
     if not isinstance(boundaries, list) or len(boundaries) != len(HEIGHT_BOUNDARIES):
         raise ValueError("focusContinuity.boundaries length mismatch")
@@ -494,12 +531,41 @@ def verify_report(
             raise ValueError(f"focusContinuity lost textarea at {exp_h}")
         if not isinstance(row.get("focusBeforeRefocus"), str) or row["focusBeforeRefocus"].strip().lower() != "body":
             raise ValueError(f"focusContinuity lost Body focus at {exp_h}")
+        row_sel = row.get("selection")
+        if not _is_valid_selection(row_sel) or row_sel != expected_sel:
+            raise ValueError(
+                f"focusContinuity selection mismatch at {exp_h}: expected {expected_sel!r}, got {row_sel!r}"
+            )
+        vp_top = row.get("viewportTopPx")
+        vp_bottom = row.get("viewportBottomPx")
+        if (
+            not _is_finite_number(vp_top)
+            or not _is_finite_number(vp_bottom)
+            or vp_top < 0
+            or vp_bottom <= vp_top
+            or vp_bottom > exp_h + 1
+        ):
+            raise ValueError(
+                f"focusContinuity invalid viewport bounds at {exp_h}: top={vp_top!r}, bottom={vp_bottom!r}"
+            )
         if row.get("caretVisibleInViewport") is not True:
             raise ValueError(f"focusContinuity clipped caret at {exp_h}")
         if not _is_int(row.get("horizontalOverflowPx")) or row["horizontalOverflowPx"] != 0:
             raise ValueError(f"focusContinuity overflow at {exp_h}")
-    if fc.get("hasFocusTypedText") is not True or fc.get("recordCount") != 1:
-        raise ValueError("focusContinuity persistence failed")
+    if fc.get("hasFocusTypedText") is not True:
+        raise ValueError("focusContinuity.hasFocusTypedText must be true")
+    if not _is_int(fc.get("recordCount")) or fc["recordCount"] != 1:
+        raise ValueError(
+            f"focusContinuity.recordCount must be integer 1, got {fc.get('recordCount')!r}"
+        )
+    if not _is_int(fc.get("imageCount")) or fc["imageCount"] != 1:
+        raise ValueError(
+            f"focusContinuity.imageCount must be integer 1, got {fc.get('imageCount')!r}"
+        )
+    if not _is_int(fc.get("tagCount")) or fc["tagCount"] != 1:
+        raise ValueError(
+            f"focusContinuity.tagCount must be integer 1, got {fc.get('tagCount')!r}"
+        )
 
     cleanup = report.get("cleanup")
     if not isinstance(cleanup, dict):
@@ -512,8 +578,14 @@ def verify_report(
             raise ValueError(f"cleanup.{k} must be 0, got {val!r}")
     if not _is_int(cleanup.get("spawnedProcesses")) or cleanup["spawnedProcesses"] < 1:
         raise ValueError("cleanup.spawnedProcesses must be >= 1")
-    if not _is_int(cleanup.get("disposableProfilesCreated")) or cleanup["disposableProfilesCreated"] < 5:
+    created_count = cleanup.get("disposableProfilesCreated")
+    cleaned_count = cleanup.get("disposableProfilesCleaned")
+    if not _is_int(created_count) or created_count < 5:
         raise ValueError("cleanup.disposableProfilesCreated must be >= 5")
+    if not _is_int(cleaned_count) or cleaned_count < 0 or cleaned_count != created_count:
+        raise ValueError(
+            f"cleanup.disposableProfilesCleaned must equal created ({created_count}), got {cleaned_count!r}"
+        )
 
     ext = report.get("externalIntegration")
     if not isinstance(ext, dict):
@@ -1169,6 +1241,16 @@ def _run_proof() -> dict[str, object]:
                         _set_vp(ws, 1280, 800)
                         ui_ax = c43._wait_ax(ws, ("offline workspace", "c47 archive mixed", "notes (1)", "1 img"))
                         ui_isolation_ok = "device only" not in ui_ax and "pending guard note" not in ui_ax
+                        backup_terms = ("export", "import", "restore", "backup", "archive")
+                        backup_controls = [
+                            node
+                            for node in c43._ax_nodes(ws)
+                            if c45._node_role(node) in ("button", "link", "menuitem", "switch", "tab")
+                            and "c47 archive mixed" not in c45._node_name(node).lower()
+                            and any(term in c45._node_name(node).lower() for term in backup_terms)
+                        ]
+                        backup_control_count = len(backup_controls)
+                        backup_ui_exposed = backup_control_count > 0
                     finally:
                         ws.close()
                 finally:
@@ -1189,14 +1271,26 @@ def _run_proof() -> dict[str, object]:
                     "outboxGuardRefused": res["outboxGuardRefused"] is True,
                     "rejectedRestorePreservedPrior": res["rejectedRestorePreservedPrior"] is True,
                     "uiSourceIsolationOk": ui_isolation_ok,
+                    "backupUiExposed": backup_ui_exposed,
+                    "backupControlCount": backup_control_count,
                     "exportedRawImageBytes": res["exportedRawImageBytes"],
                 }
                 persistence["archiveContinuity"] = summary
                 for k, v in summary.items():
-                    if k != "exportedRawImageBytes":
+                    if k == "exportedRawImageBytes":
+                        continue
+                    if k == "backupUiExposed":
+                        assert v is False, "backup control unexpectedly exposed in UI"
+                    elif k == "backupControlCount":
+                        assert v == 0, f"expected 0 backup controls, got {v!r}"
+                    else:
                         assert v is True, f"archive check failed: {k}={v!r}"
                 assert 0 < int(summary["exportedRawImageBytes"]) <= 60000
-                return {"profile": "p4_disposable", "backupUiExposed": False}
+                return {
+                    "profile": "p4_disposable",
+                    "backupUiExposed": backup_ui_exposed,
+                    "backupControlCount": backup_control_count,
+                }
 
             record_stage("archive_continuity", s_archive_continuity)
 
@@ -1264,6 +1358,7 @@ def _run_proof() -> dict[str, object]:
                         c43._wait_ax(ws, ("offline workspace", "c47 focus note"))
                         after = run_probe_in_tab(ws, "/inspect", "s5-after")
                         summary = {
+                            "expectedSelection": sel_before,
                             "boundaries": boundaries,
                             "recordCount": after["recordCount"],
                             "hasFocusTypedText": after["hasFocusTypedText"],
@@ -1314,7 +1409,11 @@ def _run_proof() -> dict[str, object]:
                     leaked_temp_dirs += 1
 
     leaked_procs = sum(1 for p in spawned_procs if p.poll() is None)
-    cleanup_verified = leaked_procs == 0 and leaked_temp_dirs == 0
+    cleanup_verified = (
+        leaked_procs == 0
+        and leaked_temp_dirs == 0
+        and cleaned_profiles == len(created_profiles)
+    )
     all_passed = all(scenarios.values()) and cleanup_verified and first_failure is None
 
     report: dict[str, object] = {
