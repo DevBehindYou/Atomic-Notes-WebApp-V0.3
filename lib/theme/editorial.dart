@@ -109,6 +109,44 @@ class EditorialHeading extends StatelessWidget {
   }
 }
 
+/// Shared page heading for both workspaces and the account screens.
+class EditorialWorkspaceTitle extends StatelessWidget {
+  const EditorialWorkspaceTitle({
+    required this.section,
+    required this.title,
+    this.compact = false,
+    super.key,
+  });
+
+  final String section;
+  final String title;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final heading = Semantics(
+      header: true,
+      child: EditorialHeading(
+        title,
+        style: compact
+            ? AppType.labelMono.copyWith(color: AppColors.ink)
+            : AppType.headlineMd,
+        maxLines: 1,
+      ),
+    );
+    if (compact) return heading;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        MonoLabel(section),
+        const SizedBox(height: 2),
+        heading,
+      ],
+    );
+  }
+}
+
 /// A 1px separator rule. Thinner and quieter than Material's Divider.
 class HairRule extends StatelessWidget {
   final double indent;
@@ -214,8 +252,7 @@ class InkActionButton extends StatelessWidget {
           decoration: BoxDecoration(
             color: fill,
             borderRadius: AppRadius.std,
-            border:
-                Border.all(color: AppColors.ink, width: AppStroke.hairline),
+            border: Border.all(color: AppColors.ink, width: AppStroke.hairline),
           ),
           child: loading
               // Center a fixed square, or the full-width button stretches the
@@ -316,7 +353,8 @@ class DataChip extends StatelessWidget {
   final bool active;
   final Color? activeColor;
 
-  const DataChip(this.label, {this.active = false, this.activeColor, super.key});
+  const DataChip(this.label,
+      {this.active = false, this.activeColor, super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -360,7 +398,8 @@ class ArrowLink extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label.toUpperCase(), style: AppType.labelMono.copyWith(color: c)),
+          Text(label.toUpperCase(),
+              style: AppType.labelMono.copyWith(color: c)),
           const SizedBox(width: AppSpace.xs + 2),
           Icon(Icons.arrow_forward, size: 13, color: c),
         ],

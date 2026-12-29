@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../api/browser_update_policy.dart';
 import '../api/gateway_client.dart';
+import '../theme/app_tokens.dart';
+import '../theme/editorial.dart';
 
 /// Created only when the signed-in user opens Rewards. All data is transient.
 class BrowserRewardsView extends StatefulWidget {
@@ -181,8 +183,14 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView>
   @override
   Widget build(BuildContext context) {
     final rewards = _rewards;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: AppSpace.xxl + AppSpace.lg * textScale,
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(AppStroke.rule),
+          child: HairRule(color: AppColors.ink),
+        ),
         leading: BackButton(
           onPressed: () {
             _leaving = true;
@@ -190,7 +198,11 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView>
             widget.onBack();
           },
         ),
-        title: const Text('Rewards'),
+        title: EditorialWorkspaceTitle(
+          section: 'Atomic Notes / Account',
+          title: 'Rewards',
+          compact: MediaQuery.sizeOf(context).width < 420 && textScale > 1.25,
+        ),
         actions: [
           IconButton(
             tooltip: 'Refresh rewards',
@@ -216,8 +228,15 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView>
               if (rewards != null && !_busy && _retryId == null) _redemption(),
               if (rewards != null && rewards.isEmpty)
                 const Center(child: Text('No rewards available right now.')),
+              if (rewards?.isNotEmpty ?? false) ...[
+                const SectionHeader('Available rewards'),
+                const SizedBox(height: AppSpace.sm),
+              ],
               for (final reward in rewards ?? const <BrowserReward>[])
-                _card(reward),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpace.sm),
+                  child: _card(reward),
+                ),
             ],
           ),
         ),

@@ -9,6 +9,8 @@ import 'package:atomic_notes_webapp/database/note.dart';
 import 'package:atomic_notes_webapp/database/profile_store.dart';
 import 'package:atomic_notes_webapp/platform/browser_record_boundary.dart';
 import 'package:atomic_notes_webapp/platform/browser_workspace_web.dart';
+import 'package:atomic_notes_webapp/theme/app_tokens.dart';
+import 'package:atomic_notes_webapp/theme/editorial.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -120,7 +122,8 @@ class _CooldownGateway extends _Gateway {
 }
 
 void main() {
-  testWidgets('cooldown blocks duplicate upload but preserves manual replay after reload',
+  testWidgets(
+      'cooldown blocks duplicate upload but preserves manual replay after reload',
       (tester) async {
     final gateway = _CooldownGateway();
     gateway.activeOwner = gateway.id;
@@ -139,7 +142,8 @@ void main() {
     await _waitFor(tester, find.textContaining('Sync is on cooldown.'));
     await tester.tap(find.text('Sync'));
     for (var i = 0; i < 60; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pump(const Duration(milliseconds: 100));
       if (find.byType(LinearProgressIndicator).evaluate().isEmpty) break;
     }
@@ -253,5 +257,35 @@ void main() {
     await tester.tap(find.text('Sign out'));
     await _waitFor(tester, find.text('Sign in with Google'));
     expect(find.text('Mixed case'), findsNothing);
+  });
+
+  testWidgets('editorial workspace fits a narrow viewport with large text',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    final gateway = _Gateway();
+    await tester.pumpWidget(browserWorkspace(gateway: gateway));
+    await _waitFor(tester, find.text('Sign in with Google'));
+    await tester.pumpAndSettle();
+    expect(find.byType(EditorialWorkspaceTitle), findsOneWidget);
+    expect(find.byType(EditorialModule), findsOneWidget);
+    final context = tester.element(find.byType(Scaffold));
+    expect(Theme.of(context).scaffoldBackgroundColor, AppColors.paper);
+    expect(tester.takeException(), isNull);
+
+    gateway.activeOwner = gateway.id;
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(browserWorkspace(gateway: gateway));
+    await _waitFor(tester, find.text('New note'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SectionHeader), findsOneWidget);
+    expect(find.byTooltip('Account menu').hitTestable(), findsOneWidget);
+    expect(find.text('Sync').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

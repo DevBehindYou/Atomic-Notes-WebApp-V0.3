@@ -1100,31 +1100,11 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                     ),
                   ),
           ];
-    final heading = compactHeight
-        ? Semantics(
-            header: true,
-            child: EditorialHeading(
-              'Offline Workspace',
-              style: AppType.labelMono.copyWith(color: AppColors.ink),
-              maxLines: 1,
-            ),
-          )
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const MonoLabel('ATOMIC NOTES / LOCAL WEB'),
-              const SizedBox(height: 2),
-              Semantics(
-                header: true,
-                child: const EditorialHeading(
-                  'Offline Workspace',
-                  style: AppType.headlineMd,
-                  maxLines: 1,
-                ),
-              ),
-            ],
-          );
+    final heading = EditorialWorkspaceTitle(
+      section: 'ATOMIC NOTES / LOCAL WEB',
+      title: 'Offline Workspace',
+      compact: compactHeight,
+    );
     final titleRow = Row(
       children: <Widget>[
         if (showBack) ...<Widget>[

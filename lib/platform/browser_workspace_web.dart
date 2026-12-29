@@ -7,6 +7,9 @@ import '../api/browser_sync.dart';
 import '../api/gateway_client.dart';
 import '../database/note.dart' show NoteKind, newId;
 import '../database/profile_store.dart';
+import '../theme/app_theme.dart';
+import '../theme/app_tokens.dart';
+import '../theme/editorial.dart';
 import 'browser_record_boundary.dart';
 import 'browser_rewards_view.dart';
 import 'sync_feedback.dart';
@@ -41,27 +44,9 @@ final class _SyncGateway implements GatewayClient {
 
 Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
       title: 'Atomic Notes',
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xff5147bb),
-        fontFamily: 'Roboto',
-        fontFamilyFallback: const <String>[
-          'NotoSansDevanagari',
-          'NotoColorEmoji',
-          'JetBrainsMono',
-          'AtomicVariationSelectors',
-        ],
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xffaaa3ff),
-        brightness: Brightness.dark,
-        fontFamily: 'Roboto',
-        fontFamilyFallback: const <String>[
-          'NotoSansDevanagari',
-          'NotoColorEmoji',
-          'JetBrainsMono',
-          'AtomicVariationSelectors',
-        ],
-      ),
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
+      themeAnimationDuration: Duration.zero,
       home: _Workspace(gateway ?? GatewayClient()),
     );
 
@@ -338,120 +323,129 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
         }),
       );
     }
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final compactHeading =
+        MediaQuery.sizeOf(context).width < 420 && textScale > 1.25;
     return Scaffold(
-      appBar: AppBar(title: const Text('Atomic Notes'), actions: [
-        if (signedIn) ...[
-          TextButton(
-              onPressed: _busy ? null : () => _run(_sync),
-              child: const Text('Sync')),
-          MenuAnchor(
-            builder: (context, controller, _) => IconButton(
-              tooltip: 'Account menu',
-              onPressed: _busy
-                  ? null
-                  : () => controller.isOpen
-                      ? controller.close()
-                      : controller.open(),
-              icon: const Icon(Icons.account_circle_outlined),
+      appBar: AppBar(
+        toolbarHeight: AppSpace.xxl + AppSpace.lg * textScale,
+        title: EditorialWorkspaceTitle(
+          section: 'Atomic Notes / Web',
+          title: 'Workspace',
+          compact: compactHeading,
+        ),
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(AppStroke.rule),
+          child: HairRule(color: AppColors.ink),
+        ),
+        actions: [
+          if (signedIn) ...[
+            TextButton(
+                onPressed: _busy ? null : () => _run(_sync),
+                child: const Text('Sync')),
+            MenuAnchor(
+              builder: (context, controller, _) => IconButton(
+                tooltip: 'Account menu',
+                onPressed: _busy
+                    ? null
+                    : () => controller.isOpen
+                        ? controller.close()
+                        : controller.open(),
+                icon: const Icon(Icons.account_circle_outlined),
+              ),
+              menuChildren: [
+                MenuItemButton(
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() => _showRewards = true),
+                    child: const Text('Rewards')),
+                MenuItemButton(
+                    onPressed: () => _run(() async {
+                          await _gateway.logout(_owner!);
+                          _closeProfile();
+                        }),
+                    child: const Text('Sign out')),
+              ],
             ),
-            menuChildren: [
-              MenuItemButton(
-                  onPressed:
-                      _busy ? null : () => setState(() => _showRewards = true),
-                  child: const Text('Rewards')),
-              MenuItemButton(
-                  onPressed: () => _run(() async {
-                        await _gateway.logout(_owner!);
-                        _closeProfile();
-                      }),
-                  child: const Text('Sign out')),
-            ],
-          ),
+          ],
         ],
-      ]),
+      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 840),
-          child: Column(
-            children: [
-              if (_busy) const LinearProgressIndicator(),
-              if (_cooldown?.retryAt case final retryAt?)
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Semantics(
-                      liveRegion: true,
-                      child: Text(uploadCooldownMessage(retryAt))),
+          child: CustomScrollView(
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpace.md,
+                  AppSpace.lg,
+                  AppSpace.md,
+                  AppSpace.sm,
                 ),
-              if (_status case final message?)
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Semantics(liveRegion: true, child: Text(message)),
+                sliver: SliverToBoxAdapter(
+                  child: _buildWorkspaceStatus(signedIn),
                 ),
-              if (_availableSlots case final slots?)
-                TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => _run(() => _sync(availableSlots: slots)),
-                  child: Text(slots == 0
-                      ? 'Sync existing notes only'
-                      : 'Sync what fits'),
-                ),
-              if (signedIn && _conflict)
-                TextButton(
-                  onPressed:
-                      _busy ? null : () => _run(() => _sync(keepBoth: true)),
-                  child: const Text('Keep both versions'),
-                ),
+              ),
               if (!signedIn)
-                Expanded(
-                  child: Center(
-                    child: FilledButton(
-                      onPressed: _busy ? null : () => _run(_gateway.beginLogin),
-                      child: const Text('Sign in with Google'),
+                SliverPadding(
+                  padding: const EdgeInsets.all(AppSpace.md),
+                  sliver: SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 440),
+                        child: EditorialModule(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const EditorialHeading('Your workspace'),
+                              const SizedBox(height: AppSpace.sm),
+                              const Text('Sign in to open your synced notes.'),
+                              const SizedBox(height: AppSpace.lg),
+                              _WorkspaceAction(
+                                label: 'Sign in with Google',
+                                onPressed: _busy
+                                    ? null
+                                    : () => _run(_gateway.beginLogin),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 )
               else if (notes.isEmpty)
-                const Expanded(
-                    child: Center(
-                        child: Text(
-                            'No notes in this browser. Use Sync to load your cloud notes.')))
+                const SliverPadding(
+                  padding: EdgeInsets.all(AppSpace.md),
+                  sliver: SliverToBoxAdapter(
+                    child: EditorialModule(
+                      child: Text(
+                        'No notes in this browser. Use Sync to load your cloud notes.',
+                      ),
+                    ),
+                  ),
+                )
               else
-                Expanded(
-                  child: ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpace.md,
+                    0,
+                    AppSpace.md,
+                    AppSpace.xxl * 2,
+                  ),
+                  sliver: SliverList.separated(
                     itemCount: notes.length,
+                    separatorBuilder: (context, index) =>
+                        const SizedBox(height: AppSpace.sm),
                     itemBuilder: (_, index) {
                       final note = notes[index];
-                      final locked = note.locked;
-                      return Card(
-                        child: ListTile(
-                          leading: Icon(locked
-                              ? Icons.lock_outline
-                              : note.kind == NoteKind.todo
-                                  ? Icons.checklist
-                                  : Icons.notes),
-                          title: Text(
-                              locked
-                                  ? 'Locked note'
-                                  : note.title.isEmpty
-                                      ? 'Untitled'
-                                      : note.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis),
-                          subtitle: Text(
-                              locked
-                                  ? 'Open in the mobile app'
-                                  : note.dirty
-                                      ? 'Changes pending'
-                                      : note.kind == NoteKind.todo
-                                          ? '${note.items.length} checklist items'
-                                          : note.body,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis),
-                          onTap:
-                              locked || _busy ? null : () => _edit(note: note),
-                        ),
+                      return _WorkspaceNoteCard(
+                        note: note,
+                        onOpen: note.locked || _busy
+                            ? null
+                            : () => _edit(note: note),
                       );
                     },
                   ),
@@ -463,6 +457,13 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       floatingActionButton: signedIn
           ? MenuAnchor(
               builder: (_, controller, __) => FloatingActionButton.extended(
+                backgroundColor: AppColors.signal,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                highlightElevation: 0,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: AppRadius.std,
+                ),
                 onPressed: _busy
                     ? null
                     : () => controller.isOpen
@@ -480,6 +481,131 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
               ],
             )
           : null,
+    );
+  }
+
+  Widget _buildWorkspaceStatus(bool signedIn) {
+    final retryAt = _cooldown?.retryAt;
+    final slots = _availableSlots;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_busy) const LinearProgressIndicator(),
+        if (retryAt != null ||
+            _status != null ||
+            slots != null ||
+            (signedIn && _conflict))
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpace.md),
+            child: EditorialModule(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (retryAt != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(uploadCooldownMessage(retryAt)),
+                    ),
+                  if (_status case final message?)
+                    Semantics(liveRegion: true, child: Text(message)),
+                  if (slots != null || (signedIn && _conflict))
+                    Wrap(
+                      spacing: AppSpace.sm,
+                      children: [
+                        if (slots != null)
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _run(
+                                      () => _sync(availableSlots: slots),
+                                    ),
+                            child: Text(slots == 0
+                                ? 'Sync existing notes only'
+                                : 'Sync what fits'),
+                          ),
+                        if (signedIn && _conflict)
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _run(() => _sync(keepBoth: true)),
+                            child: const Text('Keep both versions'),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        if (signedIn) const SectionHeader('Notes'),
+      ],
+    );
+  }
+}
+
+class _WorkspaceAction extends StatelessWidget {
+  const _WorkspaceAction({required this.label, required this.onPressed});
+
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => FilledButton(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          shape: const RoundedRectangleBorder(borderRadius: AppRadius.std),
+        ),
+        onPressed: onPressed,
+        child: Text(label),
+      );
+}
+
+class _WorkspaceNoteCard extends StatelessWidget {
+  const _WorkspaceNoteCard({required this.note, required this.onOpen});
+
+  final ProfileNote note;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final locked = note.locked;
+    final title = locked
+        ? 'Locked note'
+        : note.title.trim().isEmpty
+            ? 'Untitled'
+            : note.title;
+    final preview = locked
+        ? 'Open in the mobile app'
+        : note.dirty
+            ? 'Changes pending'
+            : note.kind == NoteKind.todo
+                ? '${note.items.length} checklist items'
+                : note.body;
+    return Card(
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpace.md,
+          vertical: AppSpace.sm,
+        ),
+        leading: Icon(locked
+            ? Icons.lock_outline
+            : note.kind == NoteKind.todo
+                ? Icons.checklist
+                : Icons.notes),
+        title: Text(
+          title,
+          style: AppType.bodyMedium15,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: preview.isEmpty
+            ? null
+            : Text(preview,
+                style: AppType.bodySm,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis),
+        trailing: onOpen == null ? null : const Icon(Icons.chevron_right),
+        onTap: onOpen,
+      ),
     );
   }
 }
@@ -574,7 +700,10 @@ class _EditorState extends State<_Editor> {
             return PopScope(
               canPop: false,
               child: AlertDialog(
-                title: const Text('Verify your account to resume'),
+                title: const Text(
+                  'Verify your account to resume',
+                  style: AppType.headlineMd,
+                ),
                 content: const Text(
                     'Your draft is still here. Sign in to the original account and verify your session.'),
                 actions: [
@@ -596,7 +725,10 @@ class _EditorState extends State<_Editor> {
   Widget _buildEditor(BuildContext context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: Text(widget.note == null ? 'New note' : 'Edit note'),
+          title: Text(
+            widget.note == null ? 'New note' : 'Edit note',
+            style: AppType.headlineMd,
+          ),
           scrollable: true,
           content: SizedBox(
             width: 520,
@@ -664,9 +796,8 @@ class _EditorState extends State<_Editor> {
               TextButton(
                   onPressed: _saving ? null : () => _save(copy: true),
                   child: const Text('Save as copy')),
-            FilledButton(
-                onPressed: _saving ? null : () => _save(),
-                child: const Text('Save')),
+            _WorkspaceAction(
+                onPressed: _saving ? null : () => _save(), label: 'Save'),
           ],
         ),
       );
