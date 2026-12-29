@@ -344,6 +344,9 @@ void main() {
     final decoded = jsonDecode(saved.body) as Map<String, dynamic>;
     expect(decoded['tags'], <String>['Alpha']);
     expect((decoded['blocks'] as List).length, 3);
+    await tester.tap(find.byTooltip('Back to notes'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(kLocalRichFormatMarker), findsNothing);
     expect(find.text('MIXED'), findsOneWidget);
     expect(find.text('1 IMG'), findsOneWidget);
     expect(find.textContaining('1/1 done'), findsOneWidget);
@@ -498,6 +501,8 @@ void main() {
     await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byTooltip('Browse notes'));
+    await tester.pumpAndSettle();
     // Search focused in wide split pane -> paste not consumed.
     await tester.tap(find.widgetWithText(TextField, 'Search notes'));
     await tester.pumpAndSettle();
@@ -738,6 +743,8 @@ void main() {
     await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byTooltip('Back to notes'));
+    await tester.pumpAndSettle();
     for (final q in <String>['#🚀', '#किं']) {
       await tester.enterText(find.widgetWithText(TextField, 'Search notes'), q);
       await tester.pumpAndSettle();

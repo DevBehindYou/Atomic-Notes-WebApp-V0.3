@@ -372,6 +372,8 @@ void main() {
     expect(store.deleteCalls, 0);
     expect(store.records.values.single.deleted, isFalse);
 
+    await tester.tap(find.byTooltip('Back to notes'));
+    await tester.pumpAndSettle();
     // Create checklist note, add 2 items, check one, reorder, save.
     await tester.tap(find.widgetWithText(OutlinedButton, 'Checklist'));
     await tester.pumpAndSettle();
@@ -691,6 +693,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Move item 2 up'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(Switch).at(0));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(Switch).at(0));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Switch).at(1));
@@ -846,6 +850,8 @@ void main() {
       isTrue,
     );
 
+    await tester.tap(find.byTooltip('Back to notes'));
+    await tester.pumpAndSettle();
     // 3. Reopen newer record, trigger conflict, resize to narrow, reload newer resets editor.
     await tester.tap(find.widgetWithText(OutlinedButton, 'Refresh'));
     await tester.pumpAndSettle();

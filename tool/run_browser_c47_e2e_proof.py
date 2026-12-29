@@ -959,7 +959,7 @@ def _run_proof() -> dict[str, object]:
                             sample_png=sample_png,
                         )
                         c43._key(ws, "Enter", "Enter", 13, modifiers=2)
-                        c43._wait_ax(ws, ("saved in this browser.", "mixed", "1 img"))
+                        c43._wait_ax(ws, ("saved in this browser.", "edit mixed note", "add image (1/3)"))
                         c43._key(ws, "Escape", "Escape", 27)
                         time.sleep(0.2)
                         c43._require_textbox(ws, "search notes", max_tabs=40)

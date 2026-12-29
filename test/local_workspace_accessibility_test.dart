@@ -354,6 +354,8 @@ void main() {
       await tester.tap(card);
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byTooltip('Browse notes'));
+      await tester.pumpAndSettle();
       final cardSem = tester.getSemantics(card);
       expect(cardSem.flagsCollection.isSelected, Tristate.isTrue);
 
@@ -608,6 +610,8 @@ void main() {
     expect(tester.widget<Checkbox>(find.byType(Checkbox).first).value, isTrue);
     expect(find.text('#work'), findsOneWidget);
     expect(find.textContaining('IMAGE 1 OF 3'), findsOneWidget);
+    await tester.tap(find.byTooltip('Browse notes'));
+    await tester.pumpAndSettle();
     expect(
       tester
           .widget<FilterChip>(find.widgetWithText(FilterChip, 'Pinned'))
@@ -1120,6 +1124,8 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.textContaining('LongUnbrokenTitle_'));
           await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('Browse notes'));
+          await tester.pumpAndSettle();
         }
 
         tester.platformDispatcher.textScaleFactorTestValue = scale;
@@ -1366,6 +1372,8 @@ void main() {
 
     // Open mixed note and keep focus in Search notes across 800 -> 259 -> 800.
     await tester.tap(find.textContaining('LongUnbrokenTitle_'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Browse notes'));
     await tester.pumpAndSettle();
     final searchField = find.widgetWithText(TextField, 'Search notes');
     await tester.tap(searchField);

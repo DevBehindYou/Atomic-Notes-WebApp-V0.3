@@ -100,6 +100,7 @@ class LocalWorkspaceScreen extends StatefulWidget {
 
 class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
   bool get editing => _activeEditor != null || _busy || _mediaBusy;
+  bool _browseWhileEditing = false;
   static const double _wideBreakpoint = 840;
 
   LocalNotesStore? _store;
@@ -618,6 +619,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
     _returnKind = kind;
     _editorDirty.value = false;
     setState(() {
+      _browseWhileEditing = false;
       _activeEditor = _EditorSession(draftId: newId(), kind: kind);
       _statusMessage = null;
       _errorMessage = null;
@@ -636,6 +638,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
     _returnKind = record.kind;
     _editorDirty.value = false;
     setState(() {
+      _browseWhileEditing = false;
       _activeEditor = _EditorSession(
         draftId: record.id,
         kind: record.kind,
@@ -942,7 +945,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
           availableWidth: availableWidth,
           compactHeight: compactHeight,
         ),
-        const HairRule(),
+        if (showBack) const HairRule(),
         if (_busy) _buildLocalBusyIndicator(context, busyLabel),
       ],
     );
@@ -954,11 +957,11 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= _wideBreakpoint;
-        final showMobileEditor = !isWide && _activeEditor != null;
+        final showEditor = _activeEditor != null;
         return PopScope(
-          canPop: !showMobileEditor,
+          canPop: !showEditor,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && showMobileEditor) {
+            if (!didPop && showEditor) {
               _closeEditor();
             }
           },
@@ -971,7 +974,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                       (textScale > 1.25 &&
                           bodyConstraints.maxHeight < 200 * textScale);
                   final headerChrome = _buildHeaderChrome(
-                    showBack: showMobileEditor,
+                    showBack: showEditor,
                     availableWidth: bodyConstraints.maxWidth,
                     compactHeight: compactHeight,
                   );
@@ -983,19 +986,28 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                         child: switch (_phase) {
                           _LoadPhase.loading => _buildLoading(),
                           _LoadPhase.unavailable => _buildUnavailable(),
-                          _LoadPhase.ready => isWide
-                              ? _buildWideBody(
-                                  availableHeight: bodyConstraints.maxHeight,
-                                  compactHeight: compactHeight,
-                                )
-                              : (showMobileEditor
-                                  ? _buildEditorPane(
-                                      _activeEditor!,
+                          _LoadPhase.ready => !showEditor
+                              ? Center(
+                                  child: ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 1480),
+                                      child: _buildListPane()))
+                              : isWide && _browseWhileEditing
+                                  ? _buildWideBody(
                                       availableHeight:
                                           bodyConstraints.maxHeight,
                                       compactHeight: compactHeight,
                                     )
-                                  : _buildListPane()),
+                                  : Column(children: [
+                                      if (!compactHeight) _buildStatusBanner(),
+                                      Expanded(
+                                          child: _buildEditorPane(
+                                        _activeEditor!,
+                                        availableHeight:
+                                            bodyConstraints.maxHeight,
+                                        compactHeight: compactHeight,
+                                      ))
+                                    ]),
                         },
                       ),
                     ],
@@ -1023,6 +1035,15 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
     final actions = _phase != _LoadPhase.ready
         ? const <Widget>[]
         : <Widget>[
+            if (showBack && availableWidth >= _wideBreakpoint && !compactHeight)
+              IconButton(
+                tooltip: _browseWhileEditing ? 'Focus editor' : 'Browse notes',
+                onPressed: () =>
+                    setState(() => _browseWhileEditing = !_browseWhileEditing),
+                icon: Icon(_browseWhileEditing
+                    ? Icons.fullscreen
+                    : Icons.grid_view_rounded),
+              ),
             if (widget.account == null || !compact)
               compact
                   ? MergeSemantics(
@@ -1122,7 +1143,9 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
     );
     return Padding(
       padding: EdgeInsets.symmetric(
-        horizontal: AppSpace.md,
+        horizontal: availableWidth >= 900
+            ? math.max(40.0, (availableWidth - 1400) / 2)
+            : AppSpace.md,
         vertical: compactHeight ? AppSpace.xs : AppSpace.sm + 4,
       ),
       child: stackActions && actions.isNotEmpty
@@ -1281,70 +1304,64 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
       children: <Widget>[
         SizedBox(
           width: (MediaQuery.sizeOf(context).width * .33).clamp(360.0, 480.0),
-          child: FocusTraversalGroup(child: _buildListPane()),
+          child: FocusTraversalGroup(child: _buildListPane(compact: true)),
         ),
         Container(width: AppStroke.rule, color: context.colors.outline),
         Expanded(
           child: FocusTraversalGroup(
-            child: _activeEditor != null
-                ? _buildEditorPane(
-                    _activeEditor!,
-                    availableHeight: availableHeight,
-                    compactHeight: compactHeight,
-                  )
-                : _buildEmptyEditorHint(),
+            child: _buildEditorPane(_activeEditor!,
+                availableHeight: availableHeight, compactHeight: compactHeight),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildEmptyEditorHint() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppSpace.xl),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const MascotStage(size: 96),
-              const SizedBox(height: 20),
-              const SizedBox(height: AppSpace.xs),
-              const EditorialHeading(
-                'Select a note or start fresh',
-                style: AppType.headlineSm,
-              ),
-              const SizedBox(height: AppSpace.sm),
-              Text(
-                widget.account != null
-                    ? 'Use Sync to load your notes. Edits stay in this browser until you sync.'
-                    : 'Create a text note or checklist. Changes stay inside this browser until you explicitly delete them.',
-                style: AppType.bodyMd,
-              ),
-              const SizedBox(height: AppSpace.lg),
-              Wrap(
-                spacing: AppSpace.sm,
-                runSpacing: AppSpace.sm,
-                children: <Widget>[
-                  ElevatedButton.icon(
-                    onPressed: _busy ? null : () => _openCreate(NoteKind.text),
-                    icon: const Icon(AtomicIcons.note, size: 18),
-                    label: const Text('New text note'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : () => _openCreate(NoteKind.todo),
-                    icon: const Icon(AtomicIcons.checklist, size: 18),
-                    label: const Text('New checklist'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  Widget _welcome(int count, Widget create, {required bool compact}) {
+    final c = context.colors;
+    final hour = DateTime.now().hour;
+    final greeting = hour < 12
+        ? 'Good morning'
+        : hour < 17
+            ? 'Good afternoon'
+            : 'Good evening';
+    return LayoutBuilder(builder: (context, bounds) {
+      final scale = MediaQuery.textScalerOf(context).scale(1);
+      final roomy = bounds.maxWidth >= 700 * scale && !compact;
+      final summary = Row(children: [
+        if (bounds.maxWidth >= 265 && scale <= 1.5) ...[
+          MascotStage(size: roomy ? 72 : 56),
+          const SizedBox(width: 16)
+        ],
+        Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(greeting,
+              style: roomy ? AppType.headlineSm : AppType.bodyMedium15),
+          const SizedBox(height: 3),
+          Text(count == 1 ? '1 note' : '$count notes',
+              style: AppType.bodyMd.copyWith(color: c.textSecondary)),
+        ])),
+      ]);
+      if (compact || scale > 1.5 || MediaQuery.sizeOf(context).height < 480) {
+        return Align(
+            alignment: AlignmentDirectional.centerStart, child: create);
+      }
+      return DecoratedBox(
+          decoration:
+              BoxDecoration(borderRadius: AppRadius.lg, color: c.surface),
+          child: Padding(
+              padding: EdgeInsets.all(roomy ? 20 : 14),
+              child: roomy
+                  ? Row(children: [Expanded(child: summary), create])
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                          summary,
+                          const SizedBox(height: 12),
+                          create
+                        ])));
+    });
   }
 
   Widget _buildSearchAndFilters() {
@@ -1359,6 +1376,12 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
             labelText: 'Search notes',
+            enabledBorder: const OutlineInputBorder(
+                borderRadius: AppRadius.chip, borderSide: BorderSide.none),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: AppRadius.chip,
+                borderSide:
+                    BorderSide(color: context.colors.accentText, width: 2)),
             hintText: 'Title, text, checklist, or #tag',
             isDense: true,
             prefixIcon: const Icon(AtomicIcons.search, size: 18),
@@ -1429,7 +1452,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
       child: ChoiceChip(
         label: Text(label),
         selected: selected,
-        showCheckmark: selected,
+        showCheckmark: false,
         checkmarkColor: context.colors.onInverse,
         materialTapTargetSize: MaterialTapTargetSize.padded,
         selectedColor: context.colors.textPrimary,
@@ -1447,9 +1470,8 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
             );
           }
           return BorderSide(
-            color: selected
-                ? context.colors.textPrimary
-                : context.colors.outlineStrong,
+            color:
+                selected ? context.colors.textPrimary : context.colors.outline,
             width: selected ? AppStroke.hairline : AppStroke.rule,
           );
         }),
@@ -1502,7 +1524,18 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
     );
   }
 
-  Widget _buildListPane() {
+  Widget _buildListPane({bool compact = false}) {
+    final width =
+        compact ? 360.0 : math.min(1480.0, MediaQuery.sizeOf(context).width);
+    final inset = width >= 900 ? 40.0 : 16.0;
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final columns = compact
+        ? 1
+        : ((width - 2 * inset + 12) /
+                ((width < 680 ? 164 : 270) * scale.clamp(1, 2)))
+            .floor()
+            .clamp(1, 5);
+    final gap = width >= 900 ? 18.0 : 12.0;
     final visible = _visibleListNotes;
     final filtered = _searchResult.hasActiveCriteria;
     return Shortcuts(
@@ -1516,15 +1549,11 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
           ),
         },
         child: CustomScrollView(
+          key: const PageStorageKey('notes-grid'),
           controller: _listScrollController,
           slivers: <Widget>[
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpace.md,
-                AppSpace.sm + 4,
-                AppSpace.md,
-                AppSpace.xs + 2,
-              ),
+              padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
               sliver: SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1532,49 +1561,62 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                     widget.account?.notice ?? _buildLocalNotice(),
                     _buildStatusBanner(),
                     const SizedBox(height: AppSpace.sm),
-                    if (widget.account != null)
-                      MenuAnchor(
-                          builder: (context, controller, _) =>
-                              FilledButton.icon(
-                                  focusNode: _newTextButtonFocus,
-                                  onPressed: _busy
-                                      ? null
-                                      : () => controller.isOpen
-                                          ? controller.close()
-                                          : controller.open(),
-                                  icon: const Icon(AtomicIcons.plus),
-                                  label: const Text('New note')),
-                          menuChildren: [
-                            MenuItemButton(
-                                onPressed: () => _openCreate(NoteKind.text),
-                                leadingIcon: const Icon(AtomicIcons.notes),
-                                child: const Text('Text note')),
-                            MenuItemButton(
-                                onPressed: () => _openCreate(NoteKind.todo),
-                                leadingIcon: const Icon(AtomicIcons.checklist),
-                                child: const Text('Checklist')),
-                          ])
-                    else
-                      Wrap(
-                        spacing: AppSpace.sm,
-                        runSpacing: AppSpace.sm,
-                        children: <Widget>[
-                          ElevatedButton.icon(
-                            focusNode: _newTextButtonFocus,
-                            onPressed:
-                                _busy ? null : () => _openCreate(NoteKind.text),
-                            icon: const Icon(AtomicIcons.plus, size: 18),
-                            label: const Text('Text note'),
-                          ),
-                          OutlinedButton.icon(
-                            focusNode: _newChecklistButtonFocus,
-                            onPressed:
-                                _busy ? null : () => _openCreate(NoteKind.todo),
-                            icon: const Icon(AtomicIcons.checklist, size: 18),
-                            label: const Text('Checklist'),
-                          ),
-                        ],
-                      ),
+                    _welcome(
+                        _searchIndex
+                            .evaluate(const LocalSearchQuery())
+                            .items
+                            .length,
+                        widget.account != null
+                            ? MenuAnchor(
+                                builder: (context, controller, _) =>
+                                    FilledButton.icon(
+                                        focusNode: _newTextButtonFocus,
+                                        onPressed: _busy
+                                            ? null
+                                            : () => controller.isOpen
+                                                ? controller.close()
+                                                : controller.open(),
+                                        icon: const Icon(AtomicIcons.plus),
+                                        label: const Text('New note')),
+                                menuChildren: [
+                                    MenuItemButton(
+                                        onPressed: () =>
+                                            _openCreate(NoteKind.text),
+                                        leadingIcon:
+                                            const Icon(AtomicIcons.notes),
+                                        child: const Text('Text note')),
+                                    MenuItemButton(
+                                        onPressed: () =>
+                                            _openCreate(NoteKind.todo),
+                                        leadingIcon:
+                                            const Icon(AtomicIcons.checklist),
+                                        child: const Text('Checklist')),
+                                  ])
+                            : Wrap(
+                                spacing: AppSpace.sm,
+                                runSpacing: AppSpace.sm,
+                                children: <Widget>[
+                                  ElevatedButton.icon(
+                                    focusNode: _newTextButtonFocus,
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _openCreate(NoteKind.text),
+                                    icon:
+                                        const Icon(AtomicIcons.plus, size: 18),
+                                    label: const Text('Text note'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    focusNode: _newChecklistButtonFocus,
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _openCreate(NoteKind.todo),
+                                    icon: const Icon(AtomicIcons.checklist,
+                                        size: 18),
+                                    label: const Text('Checklist'),
+                                  ),
+                                ],
+                              ),
+                        compact: compact),
                     const SizedBox(height: AppSpace.sm),
                     _buildSearchAndFilters(),
                     const SizedBox(height: AppSpace.sm),
@@ -1648,20 +1690,23 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpace.md,
-                  0,
-                  AppSpace.md,
-                  AppSpace.lg,
-                ),
+                padding: EdgeInsets.fromLTRB(inset, 0, inset, 32),
                 sliver: SliverList.separated(
-                  itemCount: visible.length,
-                  separatorBuilder: (_, __) =>
-                      const SizedBox(height: AppSpace.sm),
-                  itemBuilder: (context, index) => _buildNoteCard(
-                    visible[index],
-                    selected: _activeEditor?.original?.id == visible[index].id,
-                  ),
+                  itemCount: (visible.length + columns - 1) ~/ columns,
+                  separatorBuilder: (_, __) => SizedBox(height: gap),
+                  itemBuilder: (context, row) => Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (int col = 0; col < columns; col++) ...[
+                          if (col != 0) SizedBox(width: gap),
+                          Expanded(
+                              child: row * columns + col < visible.length
+                                  ? _buildNoteCard(visible[row * columns + col],
+                                      selected: _activeEditor?.original?.id ==
+                                          visible[row * columns + col].id)
+                                  : const SizedBox.shrink()),
+                        ],
+                      ]),
                 ),
               ),
           ],
@@ -1879,6 +1924,18 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
     final highlighted = widget.selected || _focused;
     final c = context.colors;
     final important = widget.record.important;
+    final date = DateTime.tryParse(widget.record.updatedAt)?.toLocal();
+    final stamp = date == null
+        ? ''
+        : MaterialLocalizations.of(context).formatShortDate(date);
+    final titleColor = important ? c.importantTitle : c.textPrimary;
+    final detail = important ? c.onInverse : c.textSecondary;
+    // Rich and task-line documents use items for format metadata.
+    final checks = widget.record.kind == NoteKind.todo
+        ? widget.record.items
+        : const <LocalTodoItem>[];
+    final compact = MediaQuery.sizeOf(context).width < 600;
+
     return Semantics(
       selected: widget.selected,
       child: Material(
@@ -1889,8 +1946,9 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
         shape: RoundedRectangleBorder(
           borderRadius: AppRadius.std,
           side: BorderSide(
-            color:
-                highlighted ? (important ? c.accent : c.accentText) : c.outline,
+            color: highlighted
+                ? (important ? c.accent : c.accentText)
+                : Colors.transparent,
             width: highlighted ? AppStroke.offset : AppStroke.rule,
           ),
         ),
@@ -1900,61 +1958,73 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
           focusColor: context.colors.accentText.withValues(alpha: 0.14),
           onTap: widget.onTap,
           child: Padding(
-            padding: const EdgeInsets.all(AppSpace.sm + 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Wrap(
-                  spacing: AppSpace.xs,
-                  runSpacing: AppSpace.xs,
-                  children: <Widget>[
-                    DataChip(
-                      widget.kindLabel,
-                      active: widget.selected,
-                      activeColor: c.inverseSurface,
-                    ),
-                    if (widget.record.pinned)
-                      Icon(AtomicIcons.pin,
-                          size: 18,
-                          semanticLabel: 'Pinned',
-                          color: important ? c.onInverse : c.textPrimary),
-                    if (widget.record.important)
-                      Icon(AtomicIcons.starFilled,
-                          size: 18,
-                          semanticLabel: 'Important',
-                          color: c.isDark ? AtomicPalette.orange700 : c.accent),
-                    if (widget.imageCount > 0)
-                      DataChip(
-                        widget.imageCount == 1
-                            ? '1 img'
-                            : '${widget.imageCount} imgs',
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpace.xs + 2),
-                Text(
-                  widget.displayTitle,
-                  maxLines: 2,
+            padding: EdgeInsets.all(compact ? 16 : 22),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(widget.displayTitle,
+                  maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: AppType.bodyMedium15.copyWith(
-                      color: important ? c.importantTitle : c.textPrimary),
-                ),
-                if (widget.pending)
-                  Text('Changes pending',
-                      style: AppType.label.copyWith(
-                          color: important ? c.onInverse : c.accentText)),
-                if (widget.subtitle.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 2),
-                  Text(
-                    widget.subtitle,
-                    maxLines: 2,
+                      fontSize: compact ? 17 : 21, color: titleColor)),
+              if (widget.subtitle.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(widget.subtitle,
+                    maxLines: 4,
                     overflow: TextOverflow.ellipsis,
-                    style: AppType.bodySm.copyWith(
-                        color: important ? c.onInverse : c.textSecondary),
-                  ),
-                ],
+                    style: AppType.bodyMd.copyWith(color: detail)),
               ],
-            ),
+              for (final item in checks.take(3))
+                Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Row(children: [
+                      Icon(
+                          item.done
+                              ? Icons.check_box_rounded
+                              : Icons.check_box_outline_blank_rounded,
+                          color: detail,
+                          size: 16,
+                          semanticLabel: item.done ? 'Completed' : 'Open'),
+                      const SizedBox(width: 6),
+                      Expanded(
+                          child: Text(item.text,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppType.bodySm.copyWith(
+                                  color: detail,
+                                  decoration: item.done
+                                      ? TextDecoration.lineThrough
+                                      : TextDecoration.none))),
+                    ])),
+              if (widget.pending)
+                Text('Changes pending',
+                    style: AppType.label.copyWith(
+                        color: important ? c.onInverse : c.accentText)),
+              const SizedBox(height: 20),
+              Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (widget.record.pinned)
+                      Icon(AtomicIcons.pin,
+                          size: 16, semanticLabel: 'Pinned', color: titleColor),
+                    if (important)
+                      Icon(AtomicIcons.starFilled,
+                          size: 16,
+                          semanticLabel: 'Important',
+                          color: c.isDark ? AtomicPalette.orange700 : c.accent),
+                    if (stamp.isNotEmpty)
+                      Text(stamp,
+                          style: AppType.bodySm.copyWith(color: detail)),
+                    if (widget.kindLabel != 'Text')
+                      Text(widget.kindLabel.toUpperCase(),
+                          style: AppType.labelMonoSm.copyWith(color: detail)),
+                    if (widget.imageCount > 0)
+                      DataChip(widget.imageCount == 1
+                          ? '1 img'
+                          : '${widget.imageCount} imgs')
+                  ]),
+            ]),
           ),
         ),
       ),
@@ -3090,14 +3160,15 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
           runSpacing: AppSpace.xs,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            MonoLabel(
-              legacyOverflow
-                  ? '${_doc.tags.length} TAGS (LEGACY)'
-                  : '${_doc.tags.length}/$kLocalMaxTagsPerNote TAGS',
-              color: legacyOverflow
-                  ? context.colors.dangerText
-                  : context.colors.textSecondary,
-            ),
+            if (legacyOverflow || _doc.tags.isNotEmpty)
+              MonoLabel(
+                legacyOverflow
+                    ? '${_doc.tags.length} TAGS (LEGACY)'
+                    : '${_doc.tags.length}/$kLocalMaxTagsPerNote TAGS',
+                color: legacyOverflow
+                    ? context.colors.dangerText
+                    : context.colors.textSecondary,
+              ),
             for (final tag in _doc.tags)
               InputChip(
                 label: Text('#$tag'),
@@ -3134,6 +3205,11 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _addTag(),
               decoration: const InputDecoration(
+                enabledBorder: InputBorder.none,
+                filled: false,
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                prefixIcon: Icon(Icons.tag_rounded, size: 18),
                 labelText: 'Add tag',
                 hintText: 'Up to 3 tags, 15 chars each',
                 isDense: true,
@@ -3185,7 +3261,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
         horizontal: AppSpace.sm,
         vertical: AppSpace.xs,
       ),
-      fill: context.colors.surfaceInset,
+      fill: context.colors.surface,
       child: ValueListenableBuilder<int>(
         valueListenable: _activeToolbarFlags,
         builder: (context, flags, _) => Wrap(
@@ -3392,7 +3468,21 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
               !isChecklist && _blocks.length == 1 ? 4 : (isChecklist ? 1 : 2),
           maxLines: null,
           keyboardType: TextInputType.multiline,
+          style: AppType.bodyMd.copyWith(
+              fontSize: 18,
+              decoration: isChecklist && block.done
+                  ? TextDecoration.lineThrough
+                  : null),
           decoration: InputDecoration(
+            filled: false,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: UnderlineInputBorder(
+                borderSide:
+                    BorderSide(color: context.colors.accentText, width: 2)),
+            floatingLabelBehavior: FloatingLabelBehavior.never,
+            contentPadding:
+                const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
             labelText: label,
             hintText: isChecklist ? 'Checklist item...' : 'Write your note...',
           ),
@@ -3600,7 +3690,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
               );
               final editorContent = ConstrainedBox(
                 key: _editorContentKey,
-                constraints: const BoxConstraints(maxWidth: 720),
+                constraints: const BoxConstraints(maxWidth: 800),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
@@ -3615,7 +3705,8 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                           children: <Widget>[
                             if (widget.signedIn)
                               Text(_editorHeadingLabel(),
-                                  style: AppType.headlineSm)
+                                  style: AppType.label.copyWith(
+                                      color: context.colors.textSecondary))
                             else
                               MonoLabel(_editorHeadingLabel()),
                             const SizedBox(height: 2),
@@ -3673,14 +3764,24 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                       enabled: !disabled,
                       maxLength: kLocalMaxTitleLength,
                       maxLengthEnforcement: MaxLengthEnforcement.none,
-                      decoration: const InputDecoration(
+                      style: AppType.headlineMd
+                          .copyWith(fontWeight: FontWeight.w600),
+                      decoration: InputDecoration(
+                        filled: false,
+                        floatingLabelBehavior: FloatingLabelBehavior.never,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: UnderlineInputBorder(
+                            borderSide: BorderSide(
+                                color: context.colors.accentText, width: 2)),
+                        contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10, horizontal: 4),
                         labelText: 'Title',
                         hintText: 'Note title',
                       ),
                     ),
-                    const SizedBox(height: AppSpace.sm),
                     _buildTagsSection(disabled),
-                    const SizedBox(height: AppSpace.md),
+                    const SizedBox(height: AppSpace.sm),
                     _buildToolbar(disabled),
                     if (_mediaBusy) ...<Widget>[
                       const SizedBox(height: AppSpace.xs),
@@ -3723,6 +3824,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                               _blocks[i].isImage ? ++imageIdx : imageIdx,
                           totalImages: totalImages,
                         ),
+                    const HairRule(),
                     const SizedBox(height: AppSpace.md),
                     Wrap(
                       spacing: AppSpace.lg,
@@ -3925,7 +4027,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                               child: Center(
                                   child: ConstrainedBox(
                                       constraints:
-                                          const BoxConstraints(maxWidth: 720),
+                                          const BoxConstraints(maxWidth: 800),
                                       child: SizedBox(
                                           width: double.infinity,
                                           child: actions))))),

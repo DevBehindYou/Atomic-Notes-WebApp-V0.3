@@ -576,6 +576,8 @@ void main() {
         'Unsaved draft stays alive',
       );
 
+      await tester.tap(find.byTooltip('Browse notes'));
+      await tester.pumpAndSettle();
       // Filter by #work -> hides Packing & lock1, keeps unsaved draft intact.
       await tester.enterText(
         find.widgetWithText(TextField, 'Search notes'),

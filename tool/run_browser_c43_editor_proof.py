@@ -846,7 +846,7 @@ def _run_proof() -> dict[str, object]:
                     t_save = time.monotonic()
                     _require_tab(ws, "save", exact=True)
                     _key(ws, "Enter", "Enter", 13)
-                    _wait_ax(ws, ("saved in this browser.", "mixed", "1 img"))
+                    _wait_ax(ws, ("saved in this browser.", "edit mixed note", "add image (1/3)"))
                     observed_save_ms = round((time.monotonic() - t_save) * 1000.0, 2)
                     scenarios["storage_rejection_and_retry"] = True
 
