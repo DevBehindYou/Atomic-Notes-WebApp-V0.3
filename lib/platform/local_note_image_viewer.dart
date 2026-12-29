@@ -42,8 +42,8 @@ class _LocalNoteImageViewerState extends State<LocalNoteImageViewer> {
   Size? _viewport;
   bool _failed = false;
 
-  static const Color _backdrop = Color(0xFF0A0B0D);
-  static const Color _content = Color(0xFFF4F5F1);
+  static const Color _backdrop = AtomicPalette.black;
+  static const Color _content = AppColors.paper;
   static const Color _muted = Color(0xFFB4B6BC);
   static const Color _disabled = Color(0xFF6B6E75);
   static final Color _translucent = _content.withValues(alpha: 0.14);

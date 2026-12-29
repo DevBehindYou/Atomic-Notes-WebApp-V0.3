@@ -260,7 +260,7 @@ void main() {
           reason: 'List overflow at ${size.width}x${size.height} @${scale}x',
         );
 
-        final headingSize = tester.getSize(find.text('OFFLINE WORKSPACE'));
+        final headingSize = tester.getSize(find.text('Offline workspace'));
         expect(
           headingSize.width,
           greaterThan(100),
@@ -338,7 +338,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Workspace heading has header semantics role.
-      final headingSem = tester.getSemantics(find.text('OFFLINE WORKSPACE'));
+      final headingSem = tester.getSemantics(find.text('Offline workspace'));
       expect(headingSem.flagsCollection.isHeader, isTrue);
 
       // Open mixed note and verify selected card state.
@@ -1011,8 +1011,8 @@ void main() {
         await tester.pumpAndSettle();
         final m = tester.widget<Material>(pillMatFinder);
         final side = (m.shape! as OutlinedBorder).side;
-        if (m.color == const Color(0xFF0A0B0D) &&
-            side.color == const Color(0xFFF4F5F1) &&
+        if (m.color == AtomicPalette.black &&
+            side.color == AppColors.paper &&
             side.width == 2.0) {
           resetFocusedCorrectly = true;
           break;
@@ -1022,7 +1022,7 @@ void main() {
         resetFocusedCorrectly,
         isTrue,
         reason:
-            'Focused Reset zoom pill must invert to #0A0B0D fill with 2px #F4F5F1 border',
+            'Focused Reset zoom pill must invert to #010101 fill with 2px #F6F6F6 border',
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();

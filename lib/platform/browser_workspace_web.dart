@@ -1,13 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../api/browser_sync.dart';
 import '../api/gateway_client.dart';
-import '../database/note.dart' show NoteKind, newId;
+import 'local_notes_store.dart';
+import 'local_notes_store_web.dart';
+import 'local_workspace_view.dart';
 import '../database/profile_store.dart';
-import '../theme/app_theme.dart';
+import '../theme/appearance.dart';
 import '../theme/app_tokens.dart';
 import '../theme/editorial.dart';
 import 'browser_record_boundary.dart';
@@ -42,11 +43,8 @@ final class _SyncGateway implements GatewayClient {
   Future<void> logout(String owner) => client.logout(owner);
 }
 
-Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
+Widget browserWorkspace({GatewayClient? gateway}) => AtomicWebApp(
       title: 'Atomic Notes',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light,
-      themeAnimationDuration: Duration.zero,
       home: _Workspace(gateway ?? GatewayClient()),
     );
 
@@ -71,8 +69,13 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   bool _busy = false;
   bool _conflict = false;
   bool _showRewards = false;
-  ValueNotifier<bool>? _editorAccess;
-  String? _editorOwner;
+  var _workspace = GlobalKey<WorkspaceScreenState>();
+  bool _checking = false;
+  bool _suspended = false;
+  bool _recheckRequested = false;
+  ProfileSnapshot? _projected;
+  late LocalNotesSnapshot _snapshot;
+  late Set<String> _pending;
 
   @override
   void initState() {
@@ -83,14 +86,18 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_busy) _run(_checkSession);
+    if (state != AppLifecycleState.resumed) return;
+    if (_busy) {
+      _recheckRequested = true;
+    } else {
+      _run(_checkSession);
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _noticeExpiry?.cancel();
-    _store?.close();
+    _closeProfile();
     super.dispose();
   }
 
@@ -106,19 +113,32 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _owner = null;
     _availableSlots = null;
     _conflict = false;
-    _editorAccess?.value = false;
+    _workspace = GlobalKey<WorkspaceScreenState>();
+    _projected = null;
+    _snapshot = LocalNotesSnapshot([]);
+    _pending = {};
+    _suspended = false;
   }
 
   Future<void> _checkSession() async {
     // Discard transient rewards and pending UI callbacks on session recheck.
     _showRewards = false;
-    _editorAccess?.value = false;
-    final owner = await _gateway.owner();
-    if (!mounted) return;
-    if (owner == _owner && _store != null) {
-      _profile = await _store!.read();
-      _editorAccess?.value = owner == _editorOwner;
-      return;
+    _checking = true;
+    _suspended = _store != null;
+    String? owner;
+    try {
+      owner = await _gateway.owner();
+      if (!mounted) return;
+      if (owner == _owner && _store != null) {
+        final fresh = await _store!.read();
+        if (!mounted) return;
+        _profile = fresh;
+        _suspended = false;
+        return;
+      }
+      if (_workspace.currentState?.editing == true) return;
+    } finally {
+      _checking = false;
     }
     _closeProfile();
     if (owner == null) return;
@@ -133,7 +153,6 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _profile = await opened.read();
     _owner = owner;
     _cooldown = UploadCooldown(owner);
-    _editorAccess?.value = owner == _editorOwner;
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -147,7 +166,11 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       await action();
     } on GatewayFailure catch (error) {
       if (error.invalidSession) {
-        _closeProfile();
+        if (_workspace.currentState?.editing == true) {
+          _suspended = true;
+        } else {
+          _closeProfile();
+        }
         _status = 'Your session changed. Sign in to access your saved notes.';
       } else {
         _status =
@@ -160,7 +183,13 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       _status =
           'The request could not be completed. Check your connection and try again.';
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_recheckRequested) {
+          _recheckRequested = false;
+          unawaited(_run(_checkSession));
+        }
+      }
     }
   }
 
@@ -209,7 +238,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       }
       return;
     }
-    if (!mounted) return;
+    if (!mounted || !identical(_store, store)) return;
     _profile = await store.read();
     _conflict = outcome == SyncResult.conflict;
     _status = switch (outcome) {
@@ -242,246 +271,179 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _edit({ProfileNote? note, NoteKind kind = NoteKind.text}) async {
-    final owner = _owner!;
-    final access = ValueNotifier(true);
-    _editorAccess = access;
-    _editorOwner = owner;
-    final updated = await showDialog<ProfileNote>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _Editor(
-          access: access,
-          verifySession: () => _run(_checkSession),
-          note: note,
-          kind: note?.kind ?? kind,
-          save: (draft) async {
-            final store = _store;
-            if (store == null || _owner != owner) {
-              throw StateError('The active profile changed');
-            }
-            final current = await store.read();
-            if (!identical(store, _store)) {
-              throw StateError('The active profile changed');
-            }
-            final latest = current.notes[draft.id];
-            if (latest == null && draft.id == note?.id) {
-              throw StateError('The note was removed');
-            }
-            if (latest != null &&
-                (draft.id != note?.id ||
-                    note == null ||
-                    latest.locked ||
-                    latest.deleted ||
-                    latest.contentSig != note.contentSig ||
-                    latest.serverVersion != note.serverVersion)) {
-              throw StateError('The note changed in another tab');
-            }
-            final rebased = latest == null
-                ? draft
-                : ProfileNote.fromPortable(draft.toPortable(),
-                    dirty: true,
-                    serverVersion: latest.serverVersion,
-                    writeRetry: latest.writeRetry,
-                    syncedSig: latest.syncedSig);
-            final after = await store.commit(current, [rebased]);
-            if (mounted && identical(store, _store)) {
-              setState(() => _profile = after);
-            }
-          }),
+  Widget _entry() {
+    return Scaffold(
+      body: SafeArea(
+          child: Center(
+              child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: AppearanceButton()),
+                const SizedBox(height: 16),
+                EditorialModule(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const MascotStage(size: 96),
+                          const SizedBox(height: 24),
+                          const EditorialWorkspaceTitle(
+                              section: 'Web workspace', title: 'Atomic Notes'),
+                          const SizedBox(height: 12),
+                          const Text('Sign in to open your synced notes.',
+                              style: AppType.bodyMd),
+                          const SizedBox(height: 24),
+                          SizedBox(
+                              width: double.infinity,
+                              child: FilledButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _run(_gateway.beginLogin),
+                                  child: const Text('Sign in with Google'))),
+                        ])),
+                const SizedBox(height: 16),
+                _buildWorkspaceStatus(false),
+              ],
+            )),
+      ))),
     );
-    _editorAccess = null;
-    _editorOwner = null;
-    access.dispose();
-    if (mounted && updated != null) {
-      setState(() {
-        _availableSlots = null;
-        _status = _cooldown?.retryAt == null
-            ? 'Saved in this browser. Sync to send the change.'
-            : null;
-      });
-    }
+  }
+
+  List<Widget> _actions(bool editing) {
+    final disabled = _busy || editing;
+    return [
+      TextButton(
+          onPressed: disabled ? null : () => _run(_sync),
+          child: const Text('Sync')),
+      MenuAnchor(
+        builder: (context, controller, _) => IconButton(
+            tooltip: 'Account menu',
+            onPressed: _busy
+                ? null
+                : () =>
+                    controller.isOpen ? controller.close() : controller.open(),
+            icon: const Icon(Icons.account_circle_outlined)),
+        menuChildren: [
+          MenuItemButton(
+              leadingIcon: const Icon(Icons.auto_awesome_outlined),
+              onPressed:
+                  disabled ? null : () => setState(() => _showRewards = true),
+              child: const Text('Rewards')),
+          MenuItemButton(
+              leadingIcon: const Icon(Icons.palette_outlined),
+              onPressed: () => showAppearance(context),
+              child: const Text('Appearance')),
+          MenuItemButton(
+              leadingIcon: const Icon(Icons.logout),
+              onPressed: disabled
+                  ? null
+                  : () => _run(() async {
+                        await _gateway.logout(_owner!);
+                        _closeProfile();
+                      }),
+              child: const Text('Sign out')),
+        ],
+      )
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final notes = _profile?.notes.values.where((note) => !note.deleted).toList()
-      ?..sort((a, b) {
-        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-        return b.updatedAt.compareTo(a.updatedAt);
-      });
-    final signedIn = _owner != null && notes != null;
-    if (signedIn && _showRewards) {
+    final profile = _profile;
+    final store = _store;
+    if (profile == null || store == null || _owner == null) return _entry();
+    if (_showRewards) {
       return BrowserRewardsView(
-        key: ValueKey(_owner),
-        gateway: _gateway,
-        owner: _owner!,
-        onBack: () => setState(() => _showRewards = false),
-        onSessionChanged: () => setState(() {
-          _closeProfile();
-          _status = 'Your session changed. Sign in to access your saved notes.';
-        }),
-      );
+          key: ObjectKey(store),
+          gateway: _gateway,
+          owner: _owner!,
+          onBack: () => setState(() => _showRewards = false),
+          onSessionChanged: () => setState(() {
+                _closeProfile();
+                _status =
+                    'Your session changed. Sign in to access your saved notes.';
+              }));
     }
-    final textScale = MediaQuery.textScalerOf(context).scale(1);
-    final compactHeading =
-        MediaQuery.sizeOf(context).width < 420 && textScale > 1.25;
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: AppSpace.xxl + AppSpace.lg * textScale,
-        title: EditorialWorkspaceTitle(
-          section: 'Atomic Notes / Web',
-          title: 'Workspace',
-          compact: compactHeading,
-        ),
-        bottom: const PreferredSize(
-          preferredSize: Size.fromHeight(AppStroke.rule),
-          child: HairRule(color: AppColors.ink),
-        ),
-        actions: [
-          if (signedIn) ...[
-            TextButton(
-                onPressed: _busy ? null : () => _run(_sync),
-                child: const Text('Sync')),
-            MenuAnchor(
-              builder: (context, controller, _) => IconButton(
-                tooltip: 'Account menu',
-                onPressed: _busy
-                    ? null
-                    : () => controller.isOpen
-                        ? controller.close()
-                        : controller.open(),
-                icon: const Icon(Icons.account_circle_outlined),
-              ),
-              menuChildren: [
-                MenuItemButton(
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() => _showRewards = true),
-                    child: const Text('Rewards')),
-                MenuItemButton(
-                    onPressed: () => _run(() async {
-                          await _gateway.logout(_owner!);
-                          _closeProfile();
-                        }),
-                    child: const Text('Sign out')),
-              ],
-            ),
-          ],
-        ],
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 840),
-          child: CustomScrollView(
-            slivers: [
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpace.md,
-                  AppSpace.lg,
-                  AppSpace.md,
-                  AppSpace.sm,
-                ),
-                sliver: SliverToBoxAdapter(
-                  child: _buildWorkspaceStatus(signedIn),
-                ),
-              ),
-              if (!signedIn)
-                SliverPadding(
-                  padding: const EdgeInsets.all(AppSpace.md),
-                  sliver: SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 440),
-                        child: EditorialModule(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const EditorialHeading('Your workspace'),
-                              const SizedBox(height: AppSpace.sm),
-                              const Text('Sign in to open your synced notes.'),
-                              const SizedBox(height: AppSpace.lg),
-                              _WorkspaceAction(
-                                label: 'Sign in with Google',
-                                onPressed: _busy
-                                    ? null
-                                    : () => _run(_gateway.beginLogin),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-              else if (notes.isEmpty)
-                const SliverPadding(
-                  padding: EdgeInsets.all(AppSpace.md),
-                  sliver: SliverToBoxAdapter(
-                    child: EditorialModule(
-                      child: Text(
-                        'No notes in this browser. Use Sync to load your cloud notes.',
-                      ),
-                    ),
-                  ),
-                )
-              else
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpace.md,
-                    0,
-                    AppSpace.md,
-                    AppSpace.xxl * 2,
-                  ),
-                  sliver: SliverList.separated(
-                    itemCount: notes.length,
-                    separatorBuilder: (context, index) =>
-                        const SizedBox(height: AppSpace.sm),
-                    itemBuilder: (_, index) {
-                      final note = notes[index];
-                      return _WorkspaceNoteCard(
-                        note: note,
-                        onOpen: note.locked || _busy
-                            ? null
-                            : () => _edit(note: note),
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-      floatingActionButton: signedIn
-          ? MenuAnchor(
-              builder: (_, controller, __) => FloatingActionButton.extended(
-                backgroundColor: AppColors.signal,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                highlightElevation: 0,
-                shape: const RoundedRectangleBorder(
-                  borderRadius: AppRadius.std,
-                ),
-                onPressed: _busy
-                    ? null
-                    : () => controller.isOpen
-                        ? controller.close()
-                        : controller.open(),
-                icon: const Icon(Icons.add),
-                label: const Text('New note'),
-              ),
-              menuChildren: [
-                MenuItemButton(
-                    onPressed: () => _edit(), child: const Text('Text note')),
-                MenuItemButton(
-                    onPressed: () => _edit(kind: NoteKind.todo),
-                    child: const Text('Checklist')),
-              ],
-            )
-          : null,
+    if (!identical(profile, _projected)) {
+      _projected = profile;
+      _snapshot = LocalProfileNotesStore.project(profile);
+      _pending = {
+        for (final note in profile.notes.values)
+          if (note.dirty && !note.deleted && !note.locked) note.id
+      };
+    }
+    final hidden = _checking || _suspended;
+    final workspace = LocalWorkspaceScreen(
+      key: _workspace,
+      storeFactory: () async => LocalProfileNotesStore.forAccount(store,
+          canWrite: () =>
+              mounted &&
+              identical(store, _store) &&
+              !_checking &&
+              !_suspended &&
+              !_busy,
+          validate: validateBrowserSyncContent,
+          onSaved: (after) {
+            if (!mounted || !identical(store, _store)) return;
+            setState(() {
+              _profile = after;
+              _availableSlots = null;
+              _status = 'Saved in this browser. Sync to send the change.';
+            });
+          }),
+      account: WorkspaceAccount(
+          actions: _actions,
+          notice: _buildWorkspaceStatus(true),
+          snapshot: _snapshot,
+          pending: _pending,
+          busy: _busy),
     );
+    // Keep the old draft alive but remove its entire navigator, including image
+    // overlays, from display, focus and semantics until the owner is verified.
+    return Stack(fit: StackFit.expand, children: [
+      Offstage(
+          offstage: hidden,
+          child: TickerMode(
+              enabled: !hidden,
+              child: ExcludeFocus(
+                  excluding: hidden || _busy,
+                  child: IgnorePointer(
+                      ignoring: _busy,
+                      child: Navigator(
+                          key: ObjectKey(store),
+                          pages: [MaterialPage<void>(child: workspace)],
+                          onDidRemovePage: (_) {}))))),
+      if (hidden)
+        Scaffold(
+            body: Center(
+                child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(24),
+                    child: EditorialModule(
+                        child:
+                            Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('Verify your account to resume',
+                          style: AppType.headlineSm),
+                      if (_checking)
+                        const LinearProgressIndicator()
+                      else ...[
+                        const Text(
+                            'Sign in to the original account and check your session.'),
+                        FilledButton(
+                            onPressed: _busy ? null : () => _run(_checkSession),
+                            child: const Text('Check session')),
+                        TextButton(
+                            onPressed:
+                                _busy ? null : () => setState(_closeProfile),
+                            child: const Text('Discard draft and close')),
+                      ]
+                    ]))))),
+    ]);
   }
 
   Widget _buildWorkspaceStatus(bool signedIn) {
@@ -536,269 +498,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
               ),
             ),
           ),
-        if (signedIn) const SectionHeader('Notes'),
       ],
     );
   }
-}
-
-class _WorkspaceAction extends StatelessWidget {
-  const _WorkspaceAction({required this.label, required this.onPressed});
-
-  final String label;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) => FilledButton(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 48),
-          shape: const RoundedRectangleBorder(borderRadius: AppRadius.std),
-        ),
-        onPressed: onPressed,
-        child: Text(label),
-      );
-}
-
-class _WorkspaceNoteCard extends StatelessWidget {
-  const _WorkspaceNoteCard({required this.note, required this.onOpen});
-
-  final ProfileNote note;
-  final VoidCallback? onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    final locked = note.locked;
-    final title = locked
-        ? 'Locked note'
-        : note.title.trim().isEmpty
-            ? 'Untitled'
-            : note.title;
-    final preview = locked
-        ? 'Open in the mobile app'
-        : note.dirty
-            ? 'Changes pending'
-            : note.kind == NoteKind.todo
-                ? '${note.items.length} checklist items'
-                : note.body;
-    return Card(
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: AppSpace.md,
-          vertical: AppSpace.sm,
-        ),
-        leading: Icon(locked
-            ? Icons.lock_outline
-            : note.kind == NoteKind.todo
-                ? Icons.checklist
-                : Icons.notes),
-        title: Text(
-          title,
-          style: AppType.bodyMedium15,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: preview.isEmpty
-            ? null
-            : Text(preview,
-                style: AppType.bodySm,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis),
-        trailing: onOpen == null ? null : const Icon(Icons.chevron_right),
-        onTap: onOpen,
-      ),
-    );
-  }
-}
-
-class _Editor extends StatefulWidget {
-  const _Editor(
-      {required this.access,
-      required this.verifySession,
-      required this.note,
-      required this.kind,
-      required this.save});
-  final ValueListenable<bool> access;
-  final Future<void> Function() verifySession;
-  final ProfileNote? note;
-  final NoteKind kind;
-  final Future<void> Function(ProfileNote) save;
-
-  @override
-  State<_Editor> createState() => _EditorState();
-}
-
-class _ChecklistEntry {
-  _ChecklistEntry(String text, this.done)
-      : controller = TextEditingController(text: text);
-  final TextEditingController controller;
-  bool done;
-}
-
-class _EditorState extends State<_Editor> {
-  late final _title = TextEditingController(text: widget.note?.title);
-  late final _body = TextEditingController(text: widget.note?.body);
-  late final _items = [
-    for (final item
-        in widget.note?.items ?? const <({String text, bool done})>[])
-      _ChecklistEntry(item.text, item.done),
-  ];
-  late bool _important = widget.note?.important ?? false;
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _title.dispose();
-    _body.dispose();
-    for (final item in _items) {
-      item.controller.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _save({bool copy = false}) async {
-    setState(() => _saving = true);
-    final note = copy ? null : widget.note;
-    final now = DateTime.now().toUtc().toIso8601String();
-    try {
-      final draft = ProfileNote(
-        id: note?.id ?? newId(),
-        kind: widget.kind,
-        title: _title.text,
-        body: _body.text,
-        items: [
-          for (final item in _items)
-            (text: item.controller.text, done: item.done),
-        ],
-        pinned: note?.pinned ?? false,
-        important: _important,
-        createdAt: note?.createdAt ?? now,
-        updatedAt: now,
-        serverVersion: note?.serverVersion ?? 0,
-        syncedSig: note?.syncedSig ?? '',
-        dirty: true,
-      );
-      validateBrowserSyncContent(draft);
-      await widget.save(draft);
-      if (mounted) Navigator.of(context).pop(draft);
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _error =
-              'Could not save. The note may be too large, or it changed in another tab. Your text is still here.';
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-        valueListenable: widget.access,
-        builder: (context, visible, _) {
-          if (!visible) {
-            return PopScope(
-              canPop: false,
-              child: AlertDialog(
-                title: const Text(
-                  'Verify your account to resume',
-                  style: AppType.headlineMd,
-                ),
-                content: const Text(
-                    'Your draft is still here. Sign in to the original account and verify your session.'),
-                actions: [
-                  TextButton(
-                    onPressed: widget.verifySession,
-                    child: const Text('Check session'),
-                  ),
-                  TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Discard draft and close')),
-                ],
-              ),
-            );
-          }
-          return _buildEditor(context);
-        },
-      );
-
-  Widget _buildEditor(BuildContext context) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          title: Text(
-            widget.note == null ? 'New note' : 'Edit note',
-            style: AppType.headlineMd,
-          ),
-          scrollable: true,
-          content: SizedBox(
-            width: 520,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                    controller: _title,
-                    enabled: !_saving,
-                    maxLength: 300,
-                    decoration: const InputDecoration(labelText: 'Title')),
-                TextField(
-                    controller: _body,
-                    enabled: !_saving,
-                    maxLines: 8,
-                    minLines: 3,
-                    decoration: const InputDecoration(labelText: 'Body')),
-                if (widget.kind == NoteKind.todo) ...[
-                  for (var index = 0; index < _items.length; index++)
-                    Row(
-                      key: ObjectKey(_items[index]),
-                      children: [
-                        Checkbox(
-                          semanticLabel: 'Item ${index + 1} complete',
-                          value: _items[index].done,
-                          onChanged: _saving
-                              ? null
-                              : (value) => setState(
-                                  () => _items[index].done = value ?? false),
-                        ),
-                        Expanded(
-                            child: TextField(
-                                controller: _items[index].controller,
-                                enabled: !_saving,
-                                decoration: InputDecoration(
-                                    labelText: 'Item ${index + 1}'))),
-                      ],
-                    ),
-                  TextButton(
-                      onPressed: _saving || _items.length >= 100
-                          ? null
-                          : () => setState(
-                              () => _items.add(_ChecklistEntry('', false))),
-                      child: const Text('Add checklist item')),
-                ],
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Important'),
-                  value: _important,
-                  onChanged: _saving
-                      ? null
-                      : (value) => setState(() => _important = value),
-                ),
-                if (_error case final message?)
-                  Semantics(liveRegion: true, child: Text(message)),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: _saving ? null : () => Navigator.of(context).pop(),
-                child: const Text('Cancel')),
-            if (_error != null && widget.note != null)
-              TextButton(
-                  onPressed: _saving ? null : () => _save(copy: true),
-                  child: const Text('Save as copy')),
-            _WorkspaceAction(
-                onPressed: _saving ? null : () => _save(), label: 'Save'),
-          ],
-        ),
-      );
 }

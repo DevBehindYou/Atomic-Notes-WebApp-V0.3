@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../database/note.dart' show NoteKind, newId;
 import '../theme/app_tokens.dart';
-import '../theme/app_theme.dart';
+import '../theme/appearance.dart';
 import '../theme/editorial.dart';
 import 'local_note_document.dart';
 import 'local_note_image_viewer.dart';
@@ -21,7 +21,7 @@ import 'local_workspace_search.dart';
 /// Root widget for the explicit opt-in offline browser workspace (C40–C43).
 ///
 /// Strictly device-local: zero auth, zero gateway/sync calls, zero vault unlock
-/// UI, and zero backup activation. Reuses Technical Editorial tokens.
+/// UI, and zero backup activation. Uses the same visual system as the signed-in entry.
 class LocalWorkspaceApp extends StatelessWidget {
   const LocalWorkspaceApp({
     this.storeFactory,
@@ -34,73 +34,8 @@ class LocalWorkspaceApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final base = AppTheme.light;
-    final focusColor = AppColors.signal.withValues(alpha: 0.14);
-    final outlinedSide = WidgetStateProperty.resolveWith<BorderSide?>((states) {
-      if (states.contains(WidgetState.focused)) {
-        return const BorderSide(
-          color: AppColors.signal,
-          width: AppStroke.offset,
-        );
-      }
-      return null;
-    });
-    final elevatedSide = WidgetStateProperty.resolveWith<BorderSide?>((states) {
-      if (states.contains(WidgetState.focused)) {
-        return const BorderSide(
-          color: AppColors.signal,
-          width: AppStroke.offset,
-        );
-      }
-      return BorderSide.none;
-    });
-    final focusTheme = base.copyWith(
-      focusColor: focusColor,
-      hoverColor: AppColors.ink.withValues(alpha: 0.05),
-      inputDecorationTheme: base.inputDecorationTheme.copyWith(
-        hintStyle: AppType.bodyMd.copyWith(color: AppColors.slateData),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: base.outlinedButtonTheme.style?.copyWith(side: outlinedSide),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: base.elevatedButtonTheme.style?.copyWith(side: elevatedSide),
-      ),
-      iconButtonTheme: IconButtonThemeData(
-        style: ButtonStyle(
-          overlayColor: WidgetStateProperty.resolveWith<Color?>(
-            (states) =>
-                states.contains(WidgetState.focused) ? focusColor : null,
-          ),
-          side: outlinedSide,
-        ),
-      ),
-      textButtonTheme: TextButtonThemeData(
-        style: base.textButtonTheme.style?.copyWith(
-          overlayColor: WidgetStateProperty.resolveWith<Color?>(
-            (states) =>
-                states.contains(WidgetState.focused) ? focusColor : null,
-          ),
-          side: outlinedSide,
-        ),
-      ),
-      chipTheme: base.chipTheme.copyWith(
-        side: WidgetStateBorderSide.resolveWith((states) {
-          if (states.contains(WidgetState.focused)) {
-            return const BorderSide(
-              color: AppColors.signal,
-              width: AppStroke.offset,
-            );
-          }
-          return null;
-        }),
-      ),
-    );
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'Atomic Notes — Local Workspace',
-      theme: focusTheme,
-      themeAnimationDuration: Duration.zero,
+    return AtomicWebApp(
+      title: 'Atomic Notes - Local Workspace',
       home: LocalWorkspaceScreen(
         storeFactory: storeFactory,
         imageAdapter: imageAdapter,
@@ -131,21 +66,39 @@ class _EditorSession {
   bool get isNew => original == null;
 }
 
+/// UI hooks only. The shared editor never opens a session or triggers a sync.
+class WorkspaceAccount {
+  const WorkspaceAccount(
+      {required this.actions,
+      required this.notice,
+      required this.snapshot,
+      required this.pending,
+      required this.busy});
+  final List<Widget> Function(bool editing) actions;
+  final Widget notice;
+  final LocalNotesSnapshot snapshot;
+  final Set<String> pending;
+  final bool busy;
+}
+
 class LocalWorkspaceScreen extends StatefulWidget {
   const LocalWorkspaceScreen({
+    this.account,
     this.storeFactory,
     this.imageAdapter,
     super.key,
   });
 
+  final WorkspaceAccount? account;
   final Future<LocalNotesStore> Function()? storeFactory;
   final LocalEditorImageAdapter? imageAdapter;
 
   @override
-  State<LocalWorkspaceScreen> createState() => _LocalWorkspaceScreenState();
+  State<LocalWorkspaceScreen> createState() => WorkspaceScreenState();
 }
 
-class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
+class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
+  bool get editing => _activeEditor != null || _busy || _mediaBusy;
   static const double _wideBreakpoint = 840;
 
   LocalNotesStore? _store;
@@ -213,6 +166,20 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     _store?.close();
     _store = null;
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant LocalWorkspaceScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final account = widget.account;
+    if (account != null &&
+        !identical(oldWidget.account?.snapshot, account.snapshot) &&
+        _phase == _LoadPhase.ready &&
+        !_busy) {
+      _syncNoteFocusNodes(account.snapshot);
+      _rebuildIndexAndSearch(account.snapshot);
+      _statusMessage = null;
+    }
   }
 
   void _rebuildIndexAndSearch(LocalNotesSnapshot snap) {
@@ -511,6 +478,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     final useMeta = localWorkspaceUsesMeta(Theme.of(context).platform);
     try {
       await showDialog<void>(
+        useRootNavigator: false,
         context: context,
         builder: (dialogContext) {
           final textScale = MediaQuery.textScalerOf(dialogContext).scale(1);
@@ -541,7 +509,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                                 children: <Widget>[
                                   MonoLabel(
                                     useMeta ? binding.macKeys : binding.keys,
-                                    color: AppColors.ink,
+                                    color: context.colors.textPrimary,
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
@@ -557,7 +525,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                                     width: 152,
                                     child: MonoLabel(
                                       useMeta ? binding.macKeys : binding.keys,
-                                      color: AppColors.ink,
+                                      color: context.colors.textPrimary,
                                     ),
                                   ),
                                   const SizedBox(width: AppSpace.sm),
@@ -608,6 +576,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     bool? discard;
     try {
       discard = await showDialog<bool>(
+        useRootNavigator: false,
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Discard unsaved changes?'),
@@ -739,10 +708,14 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       setState(() {
         _syncNoteFocusNodes(updated);
         _rebuildIndexAndSearch(updated);
-        _statusMessage = saveAsCopy
-            ? 'Saved as a copy in this browser.'
-            : 'Saved in this browser.';
-        if (savedRecord != null && savedRecord.isEditable) {
+        _statusMessage = widget.account != null
+            ? null
+            : saveAsCopy
+                ? 'Saved as a copy in this browser.'
+                : 'Saved in this browser.';
+        if (widget.account == null &&
+            savedRecord != null &&
+            savedRecord.isEditable) {
           _returnNoteId = savedRecord.id;
           _returnKind = savedRecord.kind;
           _activeEditor = _EditorSession(
@@ -830,11 +803,14 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     bool? confirmed;
     try {
       confirmed = await showDialog<bool>(
+        useRootNavigator: false,
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Delete note?'),
-          content: const Text(
-            'This marks the note as deleted in this browser and removes it from your note list.',
+          content: Text(
+            widget.account == null
+                ? 'This marks the note as deleted in this browser and removes it from your note list.'
+                : 'This moves the note to the bin in this browser. The next sync sends the deletion to your account.',
           ),
           actions: <Widget>[
             TextButton(
@@ -844,8 +820,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.error,
-                foregroundColor: AppColors.onError,
+                backgroundColor: context.colors.dangerText,
+                foregroundColor: Theme.of(context).colorScheme.onError,
               ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text('Delete'),
@@ -964,7 +940,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
           availableWidth: availableWidth,
           compactHeight: compactHeight,
         ),
-        const HairRule(color: AppColors.ink),
+        const HairRule(),
         if (_busy) _buildLocalBusyIndicator(context, busyLabel),
       ],
     );
@@ -985,7 +961,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
             }
           },
           child: Scaffold(
-            backgroundColor: AppColors.paper,
+            backgroundColor: context.colors.canvas,
             body: SafeArea(
               child: LayoutBuilder(
                 builder: (context, bodyConstraints) {
@@ -1045,65 +1021,72 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     final actions = _phase != _LoadPhase.ready
         ? const <Widget>[]
         : <Widget>[
-            compact
-                ? MergeSemantics(
-                    child: Semantics(
-                      label: 'Keyboard shortcuts',
-                      child: Tooltip(
-                        message: 'Keyboard shortcuts',
-                        excludeFromSemantics: true,
-                        child: IconButton(
-                          focusNode: _shortcutsButtonFocus,
-                          onPressed: _showShortcutsDialog,
-                          icon: const Icon(Icons.keyboard_outlined),
+            if (widget.account == null || !compact)
+              compact
+                  ? MergeSemantics(
+                      child: Semantics(
+                        label: 'Keyboard shortcuts',
+                        child: Tooltip(
+                          message: 'Keyboard shortcuts',
+                          excludeFromSemantics: true,
+                          child: IconButton(
+                            focusNode: _shortcutsButtonFocus,
+                            onPressed: _showShortcutsDialog,
+                            icon: const Icon(Icons.keyboard_outlined),
+                          ),
+                        ),
+                      ),
+                    )
+                  : OutlinedButton.icon(
+                      focusNode: _shortcutsButtonFocus,
+                      onPressed: _showShortcutsDialog,
+                      icon: const Icon(Icons.keyboard_outlined, size: 16),
+                      label: const Text('Shortcuts'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpace.md,
+                          vertical: AppSpace.sm,
                         ),
                       ),
                     ),
-                  )
-                : OutlinedButton.icon(
-                    focusNode: _shortcutsButtonFocus,
-                    onPressed: _showShortcutsDialog,
-                    icon: const Icon(Icons.keyboard_outlined, size: 16),
-                    label: const Text('Shortcuts'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpace.md,
-                        vertical: AppSpace.sm,
+            if (widget.account != null)
+              ...widget.account!
+                  .actions(_activeEditor != null || _busy || _mediaBusy)
+            else
+              compact
+                  ? MergeSemantics(
+                      child: Semantics(
+                        label: 'Refresh notes',
+                        child: Tooltip(
+                          message: 'Refresh notes',
+                          excludeFromSemantics: true,
+                          child: IconButton(
+                            focusNode: _refreshButtonFocus,
+                            onPressed: _busy ? null : _refresh,
+                            icon: const Icon(Icons.refresh),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-            compact
-                ? MergeSemantics(
-                    child: Semantics(
-                      label: 'Refresh notes',
-                      child: Tooltip(
-                        message: 'Refresh notes',
-                        excludeFromSemantics: true,
-                        child: IconButton(
-                          focusNode: _refreshButtonFocus,
-                          onPressed: _busy ? null : _refresh,
-                          icon: const Icon(Icons.refresh),
+                    )
+                  : OutlinedButton.icon(
+                      focusNode: _refreshButtonFocus,
+                      onPressed: _busy ? null : _refresh,
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Refresh'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpace.md,
+                          vertical: AppSpace.sm,
                         ),
                       ),
                     ),
-                  )
-                : OutlinedButton.icon(
-                    focusNode: _refreshButtonFocus,
-                    onPressed: _busy ? null : _refresh,
-                    icon: const Icon(Icons.refresh, size: 16),
-                    label: const Text('Refresh'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpace.md,
-                        vertical: AppSpace.sm,
-                      ),
-                    ),
-                  ),
+            if (widget.account == null && !(compact && showBack))
+              const AppearanceButton(),
           ];
     final heading = EditorialWorkspaceTitle(
-      section: 'ATOMIC NOTES / LOCAL WEB',
-      title: 'Offline Workspace',
-      compact: compactHeight,
+      section: '',
+      title: widget.account == null ? 'Offline workspace' : 'Notes',
+      compact: compact,
     );
     final titleRow = Row(
       children: <Widget>[
@@ -1162,7 +1145,6 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   Widget _buildLocalNotice() {
     return const EditorialModule(
       padding: EdgeInsets.all(AppSpace.sm + 4),
-      fill: AppColors.surfaceLow,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1194,7 +1176,9 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       padding: const EdgeInsets.only(top: AppSpace.sm),
       child: EditorialModule(
         padding: const EdgeInsets.all(AppSpace.sm + 4),
-        fill: isError ? AppColors.errorContainer : AppColors.surfaceLowest,
+        fill: isError
+            ? Theme.of(context).colorScheme.errorContainer
+            : context.colors.surface,
         accent: !isError,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1202,7 +1186,9 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
             Icon(
               isError ? Icons.error_outline : Icons.check_circle_outline,
               size: 18,
-              color: isError ? AppColors.onErrorContainer : AppColors.signal,
+              color: isError
+                  ? Theme.of(context).colorScheme.onErrorContainer
+                  : context.colors.accentText,
             ),
             const SizedBox(width: AppSpace.sm),
             Expanded(
@@ -1213,8 +1199,8 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                   message,
                   style: AppType.bodySm.copyWith(
                     color: isError
-                        ? AppColors.onErrorContainer
-                        : AppColors.onSurface,
+                        ? Theme.of(context).colorScheme.onErrorContainer
+                        : context.colors.textPrimary,
                   ),
                 ),
               ),
@@ -1258,12 +1244,13 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
           child: EditorialModule(
-            fill: AppColors.surfaceLowest,
+            fill: context.colors.surface,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                const MonoLabel('STORAGE UNAVAILABLE', color: AppColors.error),
+                MonoLabel('STORAGE UNAVAILABLE',
+                    color: context.colors.dangerText),
                 const SizedBox(height: AppSpace.sm),
                 Text(
                   _errorMessage ?? 'Local storage could not be opened.',
@@ -1291,10 +1278,10 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         SizedBox(
-          width: 360,
+          width: (MediaQuery.sizeOf(context).width * .33).clamp(360.0, 480.0),
           child: FocusTraversalGroup(child: _buildListPane()),
         ),
-        Container(width: AppStroke.rule, color: AppColors.outlineVariant),
+        Container(width: AppStroke.rule, color: context.colors.outline),
         Expanded(
           child: FocusTraversalGroup(
             child: _activeEditor != null
@@ -1320,15 +1307,18 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const MonoLabel('READY'),
+              const MascotStage(size: 96),
+              const SizedBox(height: 20),
               const SizedBox(height: AppSpace.xs),
               const EditorialHeading(
                 'Select a note or start fresh',
                 style: AppType.headlineSm,
               ),
               const SizedBox(height: AppSpace.sm),
-              const Text(
-                'Create a text note or checklist. Changes stay inside this browser until you explicitly delete them.',
+              Text(
+                widget.account != null
+                    ? 'Use Sync to load your notes. Edits stay in this browser until you sync.'
+                    : 'Create a text note or checklist. Changes stay inside this browser until you explicitly delete them.',
                 style: AppType.bodyMd,
               ),
               const SizedBox(height: AppSpace.lg),
@@ -1415,27 +1405,31 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     final selected = value == active;
     return _ChipFocusRing(
       active: selected,
-      ringColor: AppColors.signal,
+      ringColor: context.colors.accentText,
       child: ChoiceChip(
         label: Text(label),
         selected: selected,
         showCheckmark: selected,
-        checkmarkColor: Colors.white,
+        checkmarkColor: context.colors.onInverse,
         materialTapTargetSize: MaterialTapTargetSize.padded,
-        selectedColor: AppColors.ink,
-        backgroundColor: AppColors.surfaceLowest,
-        labelStyle: AppType.labelMono.copyWith(
-          color: selected ? Colors.white : AppColors.ink,
+        selectedColor: context.colors.textPrimary,
+        backgroundColor: context.colors.surface,
+        labelStyle: AppType.label.copyWith(
+          color:
+              selected ? context.colors.onInverse : context.colors.textPrimary,
         ),
         side: WidgetStateBorderSide.resolveWith((states) {
           if (states.contains(WidgetState.focused)) {
             return BorderSide(
-              color: selected ? AppColors.paper : AppColors.signal,
+              color:
+                  selected ? context.colors.canvas : context.colors.accentText,
               width: selected ? 2.0 : 2.5,
             );
           }
           return BorderSide(
-            color: selected ? AppColors.ink : AppColors.outline,
+            color: selected
+                ? context.colors.textPrimary
+                : context.colors.outlineStrong,
             width: selected ? AppStroke.hairline : AppStroke.rule,
           );
         }),
@@ -1455,27 +1449,31 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   }) {
     return _ChipFocusRing(
       active: selected,
-      ringColor: AppColors.ink,
+      ringColor: context.colors.textPrimary,
       child: FilterChip(
         label: Text(label),
         selected: selected,
         showCheckmark: true,
-        checkmarkColor: Colors.white,
+        checkmarkColor: context.colors.onInverse,
         materialTapTargetSize: MaterialTapTargetSize.padded,
-        selectedColor: AppColors.signal,
-        backgroundColor: AppColors.surfaceLowest,
-        labelStyle: AppType.labelMono.copyWith(
-          color: selected ? Colors.white : AppColors.ink,
+        selectedColor: context.colors.inverseSurface,
+        backgroundColor: context.colors.surface,
+        labelStyle: AppType.label.copyWith(
+          color:
+              selected ? context.colors.onInverse : context.colors.textPrimary,
         ),
         side: WidgetStateBorderSide.resolveWith((states) {
           if (states.contains(WidgetState.focused)) {
             return BorderSide(
-              color: selected ? AppColors.paper : AppColors.signal,
+              color:
+                  selected ? context.colors.canvas : context.colors.accentText,
               width: selected ? 2.0 : 2.5,
             );
           }
           return BorderSide(
-            color: selected ? AppColors.signal : AppColors.outline,
+            color: selected
+                ? context.colors.accentText
+                : context.colors.outlineStrong,
             width: selected ? AppStroke.hairline : AppStroke.rule,
           );
         }),
@@ -1511,29 +1509,52 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    _buildLocalNotice(),
+                    widget.account?.notice ?? _buildLocalNotice(),
                     _buildStatusBanner(),
                     const SizedBox(height: AppSpace.sm),
-                    Wrap(
-                      spacing: AppSpace.sm,
-                      runSpacing: AppSpace.sm,
-                      children: <Widget>[
-                        ElevatedButton.icon(
-                          focusNode: _newTextButtonFocus,
-                          onPressed:
-                              _busy ? null : () => _openCreate(NoteKind.text),
-                          icon: const Icon(Icons.add, size: 18),
-                          label: const Text('Text note'),
-                        ),
-                        OutlinedButton.icon(
-                          focusNode: _newChecklistButtonFocus,
-                          onPressed:
-                              _busy ? null : () => _openCreate(NoteKind.todo),
-                          icon: const Icon(Icons.checklist, size: 18),
-                          label: const Text('Checklist'),
-                        ),
-                      ],
-                    ),
+                    if (widget.account != null)
+                      MenuAnchor(
+                          builder: (context, controller, _) =>
+                              FilledButton.icon(
+                                  focusNode: _newTextButtonFocus,
+                                  onPressed: _busy
+                                      ? null
+                                      : () => controller.isOpen
+                                          ? controller.close()
+                                          : controller.open(),
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('New note')),
+                          menuChildren: [
+                            MenuItemButton(
+                                onPressed: () => _openCreate(NoteKind.text),
+                                leadingIcon: const Icon(Icons.notes),
+                                child: const Text('Text note')),
+                            MenuItemButton(
+                                onPressed: () => _openCreate(NoteKind.todo),
+                                leadingIcon: const Icon(Icons.checklist),
+                                child: const Text('Checklist')),
+                          ])
+                    else
+                      Wrap(
+                        spacing: AppSpace.sm,
+                        runSpacing: AppSpace.sm,
+                        children: <Widget>[
+                          ElevatedButton.icon(
+                            focusNode: _newTextButtonFocus,
+                            onPressed:
+                                _busy ? null : () => _openCreate(NoteKind.text),
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('Text note'),
+                          ),
+                          OutlinedButton.icon(
+                            focusNode: _newChecklistButtonFocus,
+                            onPressed:
+                                _busy ? null : () => _openCreate(NoteKind.todo),
+                            icon: const Icon(Icons.checklist, size: 18),
+                            label: const Text('Checklist'),
+                          ),
+                        ],
+                      ),
                     const SizedBox(height: AppSpace.sm),
                     _buildSearchAndFilters(),
                     const SizedBox(height: AppSpace.sm),
@@ -1557,7 +1578,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                 sliver: SliverToBoxAdapter(
                   child: filtered
                       ? EditorialModule(
-                          fill: AppColors.surfaceLowest,
+                          fill: context.colors.surface,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
@@ -1583,23 +1604,26 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
                             ],
                           ),
                         )
-                      : const EditorialModule(
-                          fill: AppColors.surfaceLowest,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              MonoLabel('EMPTY'),
-                              SizedBox(height: AppSpace.xs),
-                              Text('No local notes yet.',
-                                  style: AppType.bodyMedium15),
-                              SizedBox(height: AppSpace.xs),
-                              Text(
-                                'Use Text note or Checklist above to create your first note in this browser.',
-                                style: AppType.bodySm,
+                      : widget.account != null
+                          ? const EditorialModule(
+                              child: Text(
+                                  'No notes in this browser. Use Sync to load your cloud notes.'))
+                          : const EditorialModule(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  MonoLabel('EMPTY'),
+                                  SizedBox(height: AppSpace.xs),
+                                  Text('No local notes yet.',
+                                      style: AppType.bodyMedium15),
+                                  SizedBox(height: AppSpace.xs),
+                                  Text(
+                                    'Use Text note or Checklist above to create your first note in this browser.',
+                                    style: AppType.bodySm,
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                        ),
+                            ),
                 ),
               )
             else
@@ -1630,16 +1654,18 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     if (record.locked) {
       return ExcludeFocus(
         child: Semantics(
-          label:
-              'Locked note. Protected on this device. Unavailable in local mode.',
-          child: const EditorialModule(
-            padding: EdgeInsets.all(AppSpace.sm + 4),
-            fill: AppColors.surfaceHigh,
+          label: widget.account == null
+              ? 'Locked note. Protected on this device. Unavailable in local mode.'
+              : 'Locked note. Open in the mobile app.',
+          child: EditorialModule(
+            padding: const EdgeInsets.all(AppSpace.sm + 4),
+            fill: context.colors.surfaceRaised,
             child: Row(
               children: <Widget>[
-                Icon(Icons.lock_outline, size: 18, color: AppColors.slateData),
-                SizedBox(width: AppSpace.sm),
-                Expanded(
+                Icon(Icons.lock_outline,
+                    size: 18, color: context.colors.textSecondary),
+                const SizedBox(width: AppSpace.sm),
+                const Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -1662,11 +1688,13 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
     if (record.unsupported) {
       return ExcludeFocus(
         child: Semantics(
-          label: 'Unsupported note format. Read only in local mode.',
-          child: const EditorialModule(
-            padding: EdgeInsets.all(AppSpace.sm + 4),
-            fill: AppColors.surfaceHigh,
-            child: Column(
+          label: widget.account == null
+              ? 'Unsupported note format. Read only in local mode.'
+              : 'Unsupported note format. Read only.',
+          child: EditorialModule(
+            padding: const EdgeInsets.all(AppSpace.sm + 4),
+            fill: context.colors.surfaceRaised,
+            child: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 DataChip('Read only'),
@@ -1709,6 +1737,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
       imageCount: imageCount,
       subtitle: subtitle,
       selected: selected,
+      pending: widget.account?.pending.contains(record.id) ?? false,
       focusNode: focusNode,
       onTap: _busy ? null : () => _openEdit(record),
     );
@@ -1721,6 +1750,7 @@ class _LocalWorkspaceScreenState extends State<LocalWorkspaceScreen> {
   }) {
     return _LocalNoteEditor(
       key: session.editorKey,
+      signedIn: widget.account != null,
       session: session,
       busy: _busy,
       availableHeight: availableHeight,
@@ -1766,7 +1796,9 @@ class _ScopedListMoveAction extends Action<MoveLocalNoteFocusIntent> {
 }
 
 class _LocalNoteCard extends StatefulWidget {
+  final bool pending;
   const _LocalNoteCard({
+    required this.pending,
     required this.record,
     required this.displayTitle,
     required this.kindLabel,
@@ -1825,23 +1857,24 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
   @override
   Widget build(BuildContext context) {
     final highlighted = widget.selected || _focused;
+    final c = context.colors;
+    final important = widget.record.important;
     return Semantics(
       selected: widget.selected,
       child: Material(
-        color: widget.selected
-            ? AppColors.surfaceLowest
-            : AppColors.surfaceContainer,
+        color: important ? c.inverseSurface : c.surface,
         shape: RoundedRectangleBorder(
           borderRadius: AppRadius.std,
           side: BorderSide(
-            color: highlighted ? AppColors.signal : AppColors.outlineVariant,
+            color:
+                highlighted ? (important ? c.accent : c.accentText) : c.outline,
             width: highlighted ? AppStroke.offset : AppStroke.rule,
           ),
         ),
         child: InkWell(
           focusNode: widget.focusNode,
           borderRadius: AppRadius.std,
-          focusColor: AppColors.signal.withValues(alpha: 0.14),
+          focusColor: context.colors.accentText.withValues(alpha: 0.14),
           onTap: widget.onTap,
           child: Padding(
             padding: const EdgeInsets.all(AppSpace.sm + 4),
@@ -1855,7 +1888,7 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
                     DataChip(
                       widget.kindLabel,
                       active: widget.selected,
-                      activeColor: AppColors.signal,
+                      activeColor: context.colors.accentText,
                     ),
                     if (widget.record.pinned) const DataChip('Pinned'),
                     if (widget.record.important) const DataChip('Important'),
@@ -1872,15 +1905,21 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
                   widget.displayTitle,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: AppType.bodyMedium15,
+                  style: AppType.bodyMedium15.copyWith(
+                      color: important ? c.importantTitle : c.textPrimary),
                 ),
+                if (widget.pending)
+                  Text('Changes pending',
+                      style: AppType.label.copyWith(
+                          color: important ? c.onInverse : c.accentText)),
                 if (widget.subtitle.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 2),
                   Text(
                     widget.subtitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: AppType.bodySm,
+                    style: AppType.bodySm.copyWith(
+                        color: important ? c.onInverse : c.textSecondary),
                   ),
                 ],
               ],
@@ -1937,7 +1976,9 @@ class _EditorBlock {
 }
 
 class _LocalNoteEditor extends StatefulWidget {
+  final bool signedIn;
   const _LocalNoteEditor({
+    required this.signedIn,
     required this.session,
     required this.busy,
     this.availableHeight,
@@ -2493,6 +2534,10 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
       if (isConflict) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          final recovery = _saveAsCopyFocus.context;
+          if (recovery != null) {
+            Scrollable.ensureVisible(recovery, alignment: 0.65);
+          }
           if (widget.session.original != null &&
               _reloadNewerFocus.context != null) {
             _reloadNewerFocus.requestFocus();
@@ -2878,6 +2923,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     widget.setDialogOpen(true);
     try {
       await showDialog<void>(
+        useRootNavigator: false,
         context: context,
         barrierColor: Colors.black87,
         builder: (dialogContext) => LocalNoteImageViewer(
@@ -2916,6 +2962,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
     bool? confirmed;
     try {
       confirmed = await showDialog<bool>(
+        useRootNavigator: false,
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Remove image?'),
@@ -2930,8 +2977,8 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.error,
-                foregroundColor: AppColors.onError,
+                backgroundColor: context.colors.dangerText,
+                foregroundColor: Theme.of(context).colorScheme.onError,
               ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text('Remove'),
@@ -2992,8 +3039,9 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
           minimumSize: const Size(44, 44),
           tapTargetSize: MaterialTapTargetSize.padded,
           backgroundColor:
-              active ? AppColors.signal.withValues(alpha: 0.14) : null,
-          foregroundColor: active ? AppColors.signal : AppColors.ink,
+              active ? context.colors.accentText.withValues(alpha: 0.14) : null,
+          foregroundColor:
+              active ? context.colors.accentText : context.colors.textPrimary,
           shape: const RoundedRectangleBorder(borderRadius: AppRadius.sm),
         ),
         icon: Icon(icon, size: 18),
@@ -3015,23 +3063,26 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
               legacyOverflow
                   ? '${_doc.tags.length} TAGS (LEGACY)'
                   : '${_doc.tags.length}/$kLocalMaxTagsPerNote TAGS',
-              color: legacyOverflow ? AppColors.error : AppColors.slateData,
+              color: legacyOverflow
+                  ? context.colors.dangerText
+                  : context.colors.textSecondary,
             ),
             for (final tag in _doc.tags)
               InputChip(
                 label: Text('#$tag'),
-                labelStyle: AppType.labelMono.copyWith(color: AppColors.ink),
-                backgroundColor: AppColors.surfaceLowest,
+                labelStyle:
+                    AppType.label.copyWith(color: context.colors.textPrimary),
+                backgroundColor: context.colors.surface,
                 materialTapTargetSize: MaterialTapTargetSize.padded,
                 side: WidgetStateBorderSide.resolveWith((states) {
                   if (states.contains(WidgetState.focused)) {
-                    return const BorderSide(
-                      color: AppColors.signal,
+                    return BorderSide(
+                      color: context.colors.accentText,
                       width: 2.5,
                     );
                   }
-                  return const BorderSide(
-                    color: AppColors.outline,
+                  return BorderSide(
+                    color: context.colors.outlineStrong,
                     width: AppStroke.rule,
                   );
                 }),
@@ -3087,7 +3138,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
             liveRegion: true,
             child: Text(
               message,
-              style: AppType.bodySm.copyWith(color: AppColors.error),
+              style: AppType.bodySm.copyWith(color: context.colors.dangerText),
             ),
           ),
         ],
@@ -3103,7 +3154,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
         horizontal: AppSpace.sm,
         vertical: AppSpace.xs,
       ),
-      fill: AppColors.surfaceLow,
+      fill: context.colors.surfaceInset,
       child: ValueListenableBuilder<int>(
         valueListenable: _activeToolbarFlags,
         builder: (context, flags, _) => Wrap(
@@ -3155,7 +3206,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
             TextButton.icon(
               onPressed: disabled ? null : _addChecklistBlock,
               icon: const Icon(Icons.add, size: 16),
-              label: const Text('Add item'),
+              label: Text(widget.signedIn ? 'Add checklist item' : 'Add item'),
             ),
             TextButton.icon(
               focusNode: _addImageButtonFocus,
@@ -3191,7 +3242,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
         key: ObjectKey(block),
         padding: const EdgeInsets.only(bottom: AppSpace.sm),
         child: EditorialModule(
-          fill: AppColors.surfaceLowest,
+          fill: context.colors.surface,
           padding: const EdgeInsets.all(AppSpace.sm),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3424,6 +3475,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
   }
 
   String _editorHeadingLabel() {
+    if (widget.signedIn) return widget.session.isNew ? 'New note' : 'Edit note';
     final hasCheck = _blocks.any((b) => b.isChecklist);
     final hasProseOrImage = _blocks.any((b) => !b.isChecklist);
     final prefix = widget.session.isNew ? 'NEW' : 'EDIT';
@@ -3476,6 +3528,45 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
           },
           child: Builder(
             builder: (context) {
+              final pinnedActions = MediaQuery.sizeOf(context).height -
+                          MediaQuery.viewInsetsOf(context).bottom >=
+                      560 &&
+                  MediaQuery.textScalerOf(context).scale(1) <= 1.4;
+              final actions = Wrap(
+                spacing: AppSpace.sm,
+                runSpacing: AppSpace.sm,
+                alignment: WrapAlignment.end,
+                children: <Widget>[
+                  OutlinedButton(
+                    onPressed: disabled ? null : widget.onCancel,
+                    child: const Text('Cancel'),
+                  ),
+                  Tooltip(
+                    message: _mediaBusy
+                        ? 'Wait for image processing to finish'
+                        : 'Save note ($saveShortcut)',
+                    child: ElevatedButton(
+                      focusNode: _saveButtonFocus,
+                      onPressed: saveDisabled ? null : () => _submit(),
+                      child: _saving
+                          ? (MediaQuery.disableAnimationsOf(context)
+                              ? const Text('Saving…')
+                              : const SizedBox(
+                                  height: 18,
+                                  width: 18,
+                                  child: CircularProgressIndicator(
+                                    semanticsLabel: 'Saving note',
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      Colors.white,
+                                    ),
+                                  ),
+                                ))
+                          : const Text('Save'),
+                    ),
+                  ),
+                ],
+              );
               final editorContent = ConstrainedBox(
                 key: _editorContentKey,
                 constraints: const BoxConstraints(maxWidth: 720),
@@ -3491,10 +3582,16 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                         final heading = Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            MonoLabel(_editorHeadingLabel()),
+                            if (widget.signedIn)
+                              Text(_editorHeadingLabel(),
+                                  style: AppType.headlineSm)
+                            else
+                              MonoLabel(_editorHeadingLabel()),
                             const SizedBox(height: 2),
-                            const Text(
-                              'Device-local note',
+                            Text(
+                              widget.signedIn
+                                  ? 'Sync after saving to update your other devices.'
+                                  : 'Device-local note',
                               style: AppType.bodySm,
                             ),
                           ],
@@ -3508,9 +3605,9 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                                     const Icon(Icons.delete_outline, size: 18),
                                 label: const Text('Delete'),
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.error,
-                                  side: const BorderSide(
-                                    color: AppColors.error,
+                                  foregroundColor: context.colors.dangerText,
+                                  side: BorderSide(
+                                    color: context.colors.dangerText,
                                     width: AppStroke.hairline,
                                   ),
                                 ),
@@ -3563,14 +3660,15 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                       const SizedBox(height: AppSpace.xs),
                       Semantics(
                         liveRegion: true,
-                        child: MonoLabel(note, color: AppColors.signal),
+                        child:
+                            MonoLabel(note, color: context.colors.accentText),
                       ),
                     ],
                     const SizedBox(height: AppSpace.sm),
                     if (_blocks.isEmpty)
                       EditorialModule(
                         padding: const EdgeInsets.all(AppSpace.sm + 4),
-                        fill: AppColors.surfaceLowest,
+                        fill: context.colors.surface,
                         child: Text(
                           widget.session.kind == NoteKind.todo
                               ? 'No items yet. Use Add item, Add text, or Add image above.'
@@ -3675,7 +3773,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                     if (_error case final message?) ...<Widget>[
                       const SizedBox(height: AppSpace.md),
                       EditorialModule(
-                        fill: AppColors.errorContainer,
+                        fill: Theme.of(context).colorScheme.errorContainer,
                         padding: const EdgeInsets.all(AppSpace.sm + 4),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3686,7 +3784,9 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                               child: Text(
                                 message,
                                 style: AppType.bodySm.copyWith(
-                                    color: AppColors.onErrorContainer),
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onErrorContainer),
                               ),
                             ),
                             if (_isConflict) ...<Widget>[
@@ -3718,46 +3818,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                       ),
                     ],
                     const SizedBox(height: AppSpace.lg),
-                    Wrap(
-                      spacing: AppSpace.sm,
-                      runSpacing: AppSpace.sm,
-                      alignment: WrapAlignment.end,
-                      children: <Widget>[
-                        OutlinedButton(
-                          onPressed: disabled ? null : widget.onCancel,
-                          child: const Text('Cancel'),
-                        ),
-                        Tooltip(
-                          message: _mediaBusy
-                              ? 'Wait for image processing to finish'
-                              : 'Save note ($saveShortcut)',
-                          child: ElevatedButton(
-                            focusNode: _saveButtonFocus,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.signal,
-                              foregroundColor: Colors.white,
-                            ),
-                            onPressed: saveDisabled ? null : () => _submit(),
-                            child: _saving
-                                ? (MediaQuery.disableAnimationsOf(context)
-                                    ? const Text('Saving…')
-                                    : const SizedBox(
-                                        height: 18,
-                                        width: 18,
-                                        child: CircularProgressIndicator(
-                                          semanticsLabel: 'Saving note',
-                                          strokeWidth: 2,
-                                          valueColor:
-                                              AlwaysStoppedAnimation<Color>(
-                                            Colors.white,
-                                          ),
-                                        ),
-                                      ))
-                                : const Text('Save'),
-                          ),
-                        ),
-                      ],
-                    ),
+                    if (!pinnedActions) actions,
                     const SizedBox(height: AppSpace.xs + 2),
                     Wrap(
                       spacing: AppSpace.md,
@@ -3771,7 +3832,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                             if (!over) {
                               return MonoLabel(
                                 '$count / ${_wordLimit.label}',
-                                color: AppColors.slateData,
+                                color: context.colors.textSecondary,
                               );
                             }
                             return Semantics(
@@ -3785,20 +3846,20 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                                 children: <Widget>[
                                   MonoLabel(
                                     '$count / ${_wordLimit.label}',
-                                    color: AppColors.error,
+                                    color: context.colors.dangerText,
                                   ),
-                                  const Row(
+                                  Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
                                       Icon(
                                         Icons.error_outline,
                                         size: 14,
-                                        color: AppColors.error,
+                                        color: context.colors.dangerText,
                                       ),
-                                      SizedBox(width: 4),
+                                      const SizedBox(width: 4),
                                       MonoLabel(
                                         'OVER LIMIT',
-                                        color: AppColors.error,
+                                        color: context.colors.dangerText,
                                       ),
                                     ],
                                   ),
@@ -3809,17 +3870,36 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                         ),
                         MonoLabel(
                           '$saveShortcut TO SAVE · ESC TO CLOSE',
-                          color: AppColors.slateData,
+                          color: context.colors.textSecondary,
                         ),
                       ],
                     ),
                   ],
                 ),
               );
-              return SingleChildScrollView(
-                padding: const EdgeInsets.all(AppSpace.md),
-                child: editorContent,
-              );
+              return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                        child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(AppSpace.md),
+                      child: Align(
+                          alignment: Alignment.topCenter, child: editorContent),
+                    )),
+                    if (pinnedActions)
+                      ColoredBox(
+                          color: context.colors.surface,
+                          child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 10, horizontal: 16),
+                              child: Center(
+                                  child: ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 720),
+                                      child: SizedBox(
+                                          width: double.infinity,
+                                          child: actions))))),
+                  ]);
             },
           ),
         ),
@@ -3839,11 +3919,11 @@ Widget _buildLocalBusyIndicator(BuildContext context, String label) {
     liveRegion: true,
     label: label,
     child: DecoratedBox(
-      decoration: const BoxDecoration(
-        color: AppColors.surfaceLow,
+      decoration: BoxDecoration(
+        color: context.colors.surfaceInset,
         border: Border(
           bottom: BorderSide(
-            color: AppColors.signal,
+            color: context.colors.accentText,
             width: AppStroke.offset,
           ),
         ),
@@ -3855,15 +3935,15 @@ Widget _buildLocalBusyIndicator(BuildContext context, String label) {
         ),
         child: Row(
           children: <Widget>[
-            const Icon(
+            Icon(
               Icons.hourglass_top,
               size: 14,
-              color: AppColors.signal,
+              color: context.colors.accentText,
             ),
             const SizedBox(width: AppSpace.xs),
             Flexible(
               child: ExcludeSemantics(
-                child: MonoLabel(label, color: AppColors.ink),
+                child: MonoLabel(label, color: context.colors.textPrimary),
               ),
             ),
           ],

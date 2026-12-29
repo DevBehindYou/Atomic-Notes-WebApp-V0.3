@@ -9,6 +9,7 @@ void main() {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     for (final family in const <String>[
       'Roboto',
+      'Figtree',
       'BebasNeue',
       'HankenGrotesk',
       'JetBrainsMono',
@@ -19,7 +20,17 @@ void main() {
       expect(pubspec, contains('family: $family'));
     }
 
-    const assets = <String>[
+    final assets = <String>[
+      'assets/fonts/Figtree-OFL.txt',
+      for (final weight in [
+        'Light',
+        'Regular',
+        'Medium',
+        'SemiBold',
+        'Bold',
+        'Italic'
+      ])
+        'assets/fonts/Figtree-$weight.ttf',
       'assets/fonts/Roboto-Regular.ttf',
       'assets/fonts/Roboto-Medium.ttf',
       'assets/fonts/Roboto-Bold.ttf',

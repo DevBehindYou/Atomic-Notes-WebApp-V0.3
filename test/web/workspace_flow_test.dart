@@ -233,13 +233,15 @@ void main() {
     await tester.pumpWidget(browserWorkspace(gateway: gateway));
     await _waitFor(tester, find.text('New note'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(FloatingActionButton));
+    await tester.tap(find.text('New note'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Text note'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).at(0), 'Mixed case');
     await tester.enterText(
-        find.byType(TextField).at(1), 'Saved on this device');
+        find.widgetWithText(TextField, 'Title'), 'Mixed case');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Body'), 'Saved on this device');
+    await tester.ensureVisible(find.text('Save'));
     await tester.tap(find.text('Save'));
     await _waitFor(tester, find.text('Changes pending'));
     expect(gateway.sent, isEmpty);

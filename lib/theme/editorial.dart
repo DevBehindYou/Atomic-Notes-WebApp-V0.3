@@ -1,409 +1,185 @@
 import 'package:flutter/material.dart';
-import 'package:atomic_notes_webapp/theme/app_tokens.dart';
+import 'dart:ui' as ui;
+import 'package:flutter/services.dart';
+import 'app_tokens.dart';
 
-/// Reusable pieces of the Technical Editorial language.
-///
-/// Screens compose these instead of re-declaring borders, fills and type, so
-/// the system stays consistent and a change here propagates everywhere.
-
-/// A "bento module": thin-bordered container with a tonal fill.
-/// This is the workhorse surface — stats, groups of rows, cards.
+/// Surface shared by the gate, account screens and both workspace modes.
 class EditorialModule extends StatelessWidget {
+  const EditorialModule(
+      {required this.child,
+      this.margin,
+      this.padding = const EdgeInsets.all(AppSpace.modulePadding),
+      this.fill,
+      this.accent = false,
+      super.key});
   final Widget child;
+  final Color? fill;
   final EdgeInsetsGeometry padding;
   final EdgeInsetsGeometry? margin;
-
-  /// Invert to Ink-on-Paper for high-priority modules (the design system's
-  /// emphasis mechanism — there is no "raise it with a shadow" here).
-  final bool inverted;
-
-  /// Draw attention with a Signal-coloured border instead of the usual hairline.
   final bool accent;
-  final Color? fill;
-
-  const EditorialModule({
-    required this.child,
-    this.padding = const EdgeInsets.all(AppSpace.modulePadding),
-    this.margin,
-    this.inverted = false,
-    this.accent = false,
-    this.fill,
-    super.key,
-  });
-
   @override
-  Widget build(BuildContext context) {
-    final Color background =
-        fill ?? (inverted ? AppColors.ink : AppColors.surfaceContainer);
-    final Color border = accent
-        ? AppColors.signal
-        : (inverted ? AppColors.ink : AppColors.outlineVariant);
-
-    return Container(
+  Widget build(BuildContext context) => Container(
       margin: margin,
       padding: padding,
       decoration: BoxDecoration(
-        color: background,
-        borderRadius: AppRadius.std,
-        border: Border.all(color: border, width: AppStroke.hairline),
-      ),
-      child: child,
-    );
-  }
+          color: fill ?? context.colors.surface,
+          borderRadius: AppRadius.std,
+          border: accent
+              ? Border.all(color: context.colors.accentText, width: 2)
+              : null),
+      child: child);
 }
 
-/// Small uppercase monospace label — the "system status" voice used for
-/// dates, counts, section eyebrows and tags.
 class MonoLabel extends StatelessWidget {
+  const MonoLabel(this.text,
+      {this.color, this.small = false, this.align, super.key});
   final String text;
   final Color? color;
   final bool small;
   final TextAlign? align;
-
-  const MonoLabel(
-    this.text, {
-    this.color,
-    this.small = false,
-    this.align,
-    super.key,
-  });
-
   @override
-  Widget build(BuildContext context) {
-    final base = small ? AppType.labelMonoSm : AppType.labelMono;
-    return Text(
-      text.toUpperCase(),
+  Widget build(BuildContext context) => Text(text.toUpperCase(),
       textAlign: align,
-      style: color == null ? base : base.copyWith(color: color),
-    );
-  }
+      style: (small ? AppType.labelMonoSm : AppType.label)
+          .copyWith(color: color ?? context.colors.textSecondary));
 }
 
-/// Uppercase Bebas Neue heading.
 class EditorialHeading extends StatelessWidget {
+  const EditorialHeading(this.text,
+      {this.style = AppType.headlineMd, this.maxLines, super.key});
   final String text;
-  final TextStyle? style;
-  final Color? color;
-  final TextAlign? align;
+  final TextStyle style;
   final int? maxLines;
-
-  const EditorialHeading(
-    this.text, {
-    this.style,
-    this.color,
-    this.align,
-    this.maxLines,
-    super.key,
-  });
-
   @override
-  Widget build(BuildContext context) {
-    final base = style ?? AppType.headlineMd;
-    return Text(
-      text.toUpperCase(),
-      textAlign: align,
+  Widget build(BuildContext context) => Text(text,
+      style: style,
       maxLines: maxLines,
-      overflow: maxLines == null ? null : TextOverflow.ellipsis,
-      style: color == null ? base : base.copyWith(color: color),
-    );
-  }
+      overflow: maxLines == null ? null : TextOverflow.ellipsis);
 }
 
-/// Shared page heading for both workspaces and the account screens.
 class EditorialWorkspaceTitle extends StatelessWidget {
-  const EditorialWorkspaceTitle({
-    required this.section,
-    required this.title,
-    this.compact = false,
-    super.key,
-  });
-
-  final String section;
-  final String title;
+  const EditorialWorkspaceTitle(
+      {required this.section,
+      required this.title,
+      this.compact = false,
+      super.key});
+  final String section, title;
   final bool compact;
-
   @override
-  Widget build(BuildContext context) {
-    final heading = Semantics(
+  Widget build(BuildContext context) => Semantics(
       header: true,
-      child: EditorialHeading(
-        title,
-        style: compact
-            ? AppType.labelMono.copyWith(color: AppColors.ink)
-            : AppType.headlineMd,
-        maxLines: 1,
-      ),
-    );
-    if (compact) return heading;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        MonoLabel(section),
-        const SizedBox(height: 2),
-        heading,
-      ],
-    );
-  }
+      child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!compact && section.isNotEmpty)
+              Text(section,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.labelMonoSm
+                      .copyWith(color: context.colors.textSecondary)),
+            FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(title,
+                    style: compact ? AppType.headlineSm : AppType.headlineMd,
+                    maxLines: 1)),
+          ]));
 }
 
-/// A 1px separator rule. Thinner and quieter than Material's Divider.
 class HairRule extends StatelessWidget {
-  final double indent;
-  final double endIndent;
-  final Color? color;
-
-  const HairRule({this.indent = 0, this.endIndent = 0, this.color, super.key});
-
+  const HairRule({super.key});
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(left: indent, right: endIndent),
-      child: Container(
-        height: AppStroke.rule,
-        color: color ?? AppColors.outlineVariant,
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      Container(height: AppStroke.rule, color: context.colors.outline);
 }
 
-/// Section header: a mono eyebrow over a rule, as used throughout the
-/// reference layouts to open a block of content.
 class SectionHeader extends StatelessWidget {
+  const SectionHeader(this.label, {super.key});
   final String label;
-  final Widget? trailing;
-
-  const SectionHeader(this.label, {this.trailing, super.key});
-
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Flexible(child: MonoLabel(label)),
-            if (trailing != null) trailing!,
-          ],
-        ),
-        const SizedBox(height: AppSpace.sm),
-        const HairRule(color: AppColors.ink),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => Semantics(
+      header: true,
+      child: Text(label.toUpperCase(),
+          style: AppType.labelMonoSm.copyWith(
+              color: context.colors.textSecondary, letterSpacing: 0.8)));
 }
 
-/// Primary action: Ink fill, Paper label, with the system's "solid offset
-/// print" pseudo-shadow instead of a blur.
-class InkActionButton extends StatelessWidget {
-  final String label;
-  final VoidCallback? onTap;
-  final bool loading;
-  final bool expand;
-  final IconData? icon;
-
-  /// Destructive variant — error red fill.
-  final bool danger;
-
-  /// Signal variant — indigo fill, for the single most important action
-  /// on a screen.
-  final bool signal;
-
-  const InkActionButton({
-    required this.label,
-    required this.onTap,
-    this.loading = false,
-    this.expand = true,
-    this.icon,
-    this.danger = false,
-    this.signal = false,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final Color fill = danger
-        ? AppColors.error
-        : signal
-            ? AppColors.signal
-            : AppColors.ink;
-    final Color label0 = danger || signal ? Colors.white : AppColors.paper;
-
-    return GestureDetector(
-      onTap: loading ? null : onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        width: expand ? double.infinity : null,
-        // The offset "print" shadow: zero blur, solid, down-right.
-        decoration: const BoxDecoration(
-          borderRadius: AppRadius.std,
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.ink,
-              offset: Offset(AppStroke.offset, AppStroke.offset),
-              blurRadius: 0,
-            ),
-          ],
-        ),
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-              horizontal: AppSpace.lg, vertical: AppSpace.md),
-          decoration: BoxDecoration(
-            color: fill,
-            borderRadius: AppRadius.std,
-            border: Border.all(color: AppColors.ink, width: AppStroke.hairline),
-          ),
-          child: loading
-              // Center a fixed square, or the full-width button stretches the
-              // indicator into an ellipse.
-              ? const Center(
-                  heightFactor: 1,
-                  child: SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor:
-                          AlwaysStoppedAnimation<Color>(AppColors.paper),
-                    ),
-                  ),
-                )
-              : Row(
-                  mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (icon != null) ...[
-                      Icon(icon, size: 16, color: label0),
-                      const SizedBox(width: AppSpace.sm),
-                    ],
-                    Flexible(
-                      child: Text(
-                        label.toUpperCase(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: AppType.cta.copyWith(color: label0),
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Outlined secondary action.
-class GhostButton extends StatelessWidget {
-  final String label;
-  final VoidCallback? onTap;
-  final bool expand;
-  final IconData? icon;
-
-  const GhostButton({
-    required this.label,
-    required this.onTap,
-    this.expand = true,
-    this.icon,
-    super.key,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        width: expand ? double.infinity : null,
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpace.lg, vertical: AppSpace.md),
-        decoration: BoxDecoration(
-          color: Colors.transparent,
-          borderRadius: AppRadius.std,
-          border: Border.all(color: AppColors.ink, width: AppStroke.hairline),
-        ),
-        child: Row(
-          mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16, color: AppColors.ink),
-              const SizedBox(width: AppSpace.sm),
-            ],
-            Flexible(
-              child: Text(
-                label.toUpperCase(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppType.cta,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Rounded status tag — deliberately the one rounded shape in the system, so
-/// data chips read as distinct from structural containers.
 class DataChip extends StatelessWidget {
+  const DataChip(this.label,
+      {this.active = false, this.activeColor, super.key});
   final String label;
   final bool active;
   final Color? activeColor;
-
-  const DataChip(this.label,
-      {this.active = false, this.activeColor, super.key});
-
   @override
   Widget build(BuildContext context) {
-    final Color fill =
-        active ? (activeColor ?? AppColors.ink) : Colors.transparent;
-    final Color fg = active ? AppColors.paper : AppColors.slateData;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(
-          horizontal: AppSpace.sm + 2, vertical: AppSpace.xs + 1),
-      decoration: BoxDecoration(
-        color: fill,
-        borderRadius: AppRadius.chip,
-        border: Border.all(
-          color: active ? fill : AppColors.outlineVariant,
-          width: AppStroke.rule,
-        ),
-      ),
-      child: Text(
-        label.toUpperCase(),
-        style: AppType.labelMonoSm.copyWith(color: fg),
-      ),
-    );
+    final c = context.colors;
+    return DecoratedBox(
+        decoration: BoxDecoration(
+            borderRadius: AppRadius.chip,
+            color: active ? (activeColor ?? c.inverseSurface) : c.surfaceInset),
+        child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Text(label.toUpperCase(),
+                style: AppType.labelMonoSm
+                    .copyWith(color: active ? c.onInverse : c.textSecondary))));
   }
 }
 
-/// The arrow motif from the reference — used on forward-navigating links.
-class ArrowLink extends StatelessWidget {
-  final String label;
-  final VoidCallback? onTap;
-  final Color? color;
+/// The original bundled Android mascot. Decode one frame to avoid a continuous idle animation.
+class MascotStage extends StatelessWidget {
+  const MascotStage({this.size = 72, super.key});
+  final double size;
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+      child: Container(
+          height: size,
+          width: size,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+              shape: BoxShape.circle, color: context.colors.mascotStage),
+          child: Padding(
+              padding: EdgeInsets.all(size * .08),
+              child: const _MascotFrame())));
+}
 
-  const ArrowLink(this.label, {this.onTap, this.color, super.key});
+class _MascotFrame extends StatefulWidget {
+  const _MascotFrame();
+  @override
+  State<_MascotFrame> createState() => _MascotFrameState();
+}
+
+class _MascotFrameState extends State<_MascotFrame> {
+  late final Future<RawImage> frame = _load();
+  Future<RawImage> _load() async {
+    final bytes = await rootBundle.load('assets/vaulty.gif');
+    final codec = await ui.instantiateImageCodec(Uint8List.sublistView(bytes),
+        targetWidth: 192);
+    try {
+      final image = (await codec.getNextFrame()).image;
+      if (!mounted) {
+        image.dispose();
+        return const RawImage();
+      }
+      _image = image;
+      return RawImage(image: image, fit: BoxFit.contain);
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  ui.Image? _image;
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final c = color ?? AppColors.signal;
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label.toUpperCase(),
-              style: AppType.labelMono.copyWith(color: c)),
-          const SizedBox(width: AppSpace.xs + 2),
-          Icon(Icons.arrow_forward, size: 13, color: c),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => FutureBuilder<RawImage>(
+      future: frame,
+      builder: (context, snapshot) =>
+          snapshot.data ??
+          const Icon(Icons.view_in_ar_outlined,
+              color: AtomicPalette.black, size: 32));
 }

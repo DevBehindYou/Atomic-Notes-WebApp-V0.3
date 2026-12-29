@@ -14,7 +14,41 @@ const BrowserOwnerContext kLocalBrowserOwnerContext = BrowserOwnerContext(
 /// Reuses existing owner-fence, exact-preimage, and tombstone contracts without
 /// altering shared store behavior or touching any authenticated account DB.
 final class LocalProfileNotesStore implements LocalNotesStore {
-  LocalProfileNotesStore._(this._store);
+  LocalProfileNotesStore._(this._store)
+      : _canWrite = null,
+        _validate = null,
+        _onSaved = null;
+
+  /// The session, not this view, owns the database connection and sync lease.
+  LocalProfileNotesStore.forAccount(
+    this._store, {
+    required bool Function() canWrite,
+    required void Function(ProfileNote) validate,
+    required void Function(ProfileSnapshot) onSaved,
+  })  : _canWrite = canWrite,
+        _validate = validate,
+        _onSaved = onSaved {
+    if (_store.context.owner == kLocalWorkspaceOwner) {
+      throw const LocalStoreException(LocalStoreFailure.unavailable);
+    }
+  }
+
+  final bool Function()? _canWrite;
+  final void Function(ProfileNote)? _validate;
+  final void Function(ProfileSnapshot)? _onSaved;
+
+  Future<ProfileSnapshot> _commit(
+      ProfileSnapshot before, ProfileNote note) async {
+    _checkOpen();
+    if (_canWrite?.call() == false) {
+      throw const LocalStoreException(LocalStoreFailure.closed);
+    }
+    _validate?.call(note);
+    final after = await _store.commit(before, [note]);
+    _checkOpen();
+    _onSaved?.call(after);
+    return after;
+  }
 
   final ProfileStore _store;
   bool _closed = false;
@@ -40,7 +74,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
   Future<LocalNotesSnapshot> readSnapshot() async {
     _checkOpen();
     try {
-      return _toSnapshot(await _store.read());
+      return project(await _store.read());
     } on BrowserRecordException catch (error) {
       throw LocalStoreException(_mapFailure(error.code));
     } catch (_) {
@@ -77,7 +111,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
         serverVersion: 0,
         syncedSig: '',
       );
-      return _toSnapshot(await _store.commit(current, <ProfileNote>[created]));
+      return project(await _commit(current, created));
     } on LocalStoreException {
       rethrow;
     } on BrowserRecordException catch (error) {
@@ -161,7 +195,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
         syncedSig: latest.syncedSig,
         writeRetry: latest.writeRetry,
       );
-      return _toSnapshot(await _store.commit(current, <ProfileNote>[updated]));
+      return project(await _commit(current, updated));
     } on LocalStoreException {
       rethrow;
     } on BrowserRecordException catch (error) {
@@ -215,8 +249,8 @@ final class LocalProfileNotesStore implements LocalNotesStore {
         syncedSig: latest.syncedSig,
         writeRetry: latest.writeRetry,
       );
-      return _toSnapshot(
-        await _store.commit(current, <ProfileNote>[tombstone]),
+      return project(
+        await _commit(current, tombstone),
       );
     } on LocalStoreException {
       rethrow;
@@ -231,7 +265,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
   void close() {
     if (_closed) return;
     _closed = true;
-    _store.close();
+    if (_canWrite == null) _store.close();
   }
 
   void _checkOpen() {
@@ -240,7 +274,7 @@ final class LocalProfileNotesStore implements LocalNotesStore {
     }
   }
 
-  static LocalNotesSnapshot _toSnapshot(ProfileSnapshot snapshot) =>
+  static LocalNotesSnapshot project(ProfileSnapshot snapshot) =>
       LocalNotesSnapshot(<LocalNoteRecord>[
         for (final note in snapshot.notes.values) _toRecord(note),
       ]);

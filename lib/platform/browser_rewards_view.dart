@@ -189,7 +189,7 @@ class _BrowserRewardsViewState extends State<BrowserRewardsView>
         toolbarHeight: AppSpace.xxl + AppSpace.lg * textScale,
         bottom: const PreferredSize(
           preferredSize: Size.fromHeight(AppStroke.rule),
-          child: HairRule(color: AppColors.ink),
+          child: HairRule(),
         ),
         leading: BackButton(
           onPressed: () {

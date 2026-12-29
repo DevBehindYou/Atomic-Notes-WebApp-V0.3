@@ -254,7 +254,8 @@ void main() {
     await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
     await tester.pumpAndSettle();
 
-    // Tab: Shortcuts -> Refresh -> Text note -> Enter.
+    // Tab: Shortcuts -> Refresh -> Settings -> Text note -> Enter.
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -479,6 +480,7 @@ void main() {
     // Locked and unsupported rows never receive focus or leak content.
     expect(find.textContaining('TOP-SECRET-LOCKED-C41'), findsNothing);
     // Focus Text note button then ArrowDown jumps to first editable note (newest = n-29).
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
