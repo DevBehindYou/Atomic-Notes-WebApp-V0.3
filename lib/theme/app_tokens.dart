@@ -118,7 +118,22 @@ class AppFonts {
   static const String body = 'HankenGrotesk';
   static const String mono = 'JetBrainsMono';
   static const String fallback = 'Roboto';
-  static const List<String> fallbackChain = <String>[fallback, mono];
+  static const String devanagari = 'NotoSansDevanagari';
+  static const String emoji = 'NotoColorEmoji';
+  static const String variationSelectors = 'AtomicVariationSelectors';
+  static const List<String> fallbackChain = <String>[
+    fallback,
+    devanagari,
+    emoji,
+    mono,
+    variationSelectors,
+  ];
+  static const List<String> monoFallbackChain = <String>[
+    fallback,
+    devanagari,
+    emoji,
+    variationSelectors,
+  ];
 }
 
 /// The type scale, adapted from the design system's web sizes down to phone
@@ -220,7 +235,7 @@ class AppType {
   /// Small uppercase technical label: dates, tags, counts, section eyebrows.
   static const TextStyle labelMono = TextStyle(
     fontFamily: AppFonts.mono,
-    fontFamilyFallback: <String>[AppFonts.fallback],
+    fontFamilyFallback: AppFonts.monoFallbackChain,
     fontSize: 11,
     fontWeight: FontWeight.w500,
     height: 1.4,
@@ -230,7 +245,7 @@ class AppType {
 
   static const TextStyle labelMonoSm = TextStyle(
     fontFamily: AppFonts.mono,
-    fontFamilyFallback: <String>[AppFonts.fallback],
+    fontFamilyFallback: AppFonts.monoFallbackChain,
     fontSize: 9.5,
     fontWeight: FontWeight.w500,
     height: 1.4,

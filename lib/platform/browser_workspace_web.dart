@@ -44,13 +44,23 @@ Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
       theme: ThemeData(
         colorSchemeSeed: const Color(0xff5147bb),
         fontFamily: 'Roboto',
-        fontFamilyFallback: const <String>['JetBrainsMono'],
+        fontFamilyFallback: const <String>[
+          'NotoSansDevanagari',
+          'NotoColorEmoji',
+          'JetBrainsMono',
+          'AtomicVariationSelectors',
+        ],
       ),
       darkTheme: ThemeData(
         colorSchemeSeed: const Color(0xffaaa3ff),
         brightness: Brightness.dark,
         fontFamily: 'Roboto',
-        fontFamilyFallback: const <String>['JetBrainsMono'],
+        fontFamilyFallback: const <String>[
+          'NotoSansDevanagari',
+          'NotoColorEmoji',
+          'JetBrainsMono',
+          'AtomicVariationSelectors',
+        ],
       ),
       home: _Workspace(gateway ?? GatewayClient()),
     );

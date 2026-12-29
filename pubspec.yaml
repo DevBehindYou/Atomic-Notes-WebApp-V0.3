@@ -48,3 +48,15 @@ flutter:
           weight: 400
         - asset: assets/fonts/JetBrainsMono-Medium.ttf
           weight: 500
+    - family: NotoSansDevanagari
+      fonts:
+        - asset: assets/fonts/NotoSansDevanagari.ttf
+          weight: 400
+    - family: NotoColorEmoji
+      fonts:
+        - asset: assets/fonts/NotoColorEmoji-COLRv1-noflags.ttf
+          weight: 400
+    - family: AtomicVariationSelectors
+      fonts:
+        - asset: assets/fonts/AtomicVariationSelectors.ttf
+          weight: 400
