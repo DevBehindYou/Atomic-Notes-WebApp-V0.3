@@ -341,6 +341,8 @@ void main() {
       final headingSem = tester.getSemantics(find.text('Offline workspace'));
       expect(headingSem.flagsCollection.isHeader, isTrue);
 
+      await tester.tap(find.byTooltip('Filter notes'));
+      await tester.pumpAndSettle();
       // Open mixed note and verify selected card state.
       final card = find.descendant(
         of: find.byType(SliverList),
@@ -566,6 +568,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byTooltip('Filter notes'));
+    await tester.pumpAndSettle();
     // Activate Pinned filter and open mixed note.
     await tester.tap(find.widgetWithText(FilterChip, 'Pinned'));
     await tester.pumpAndSettle();
@@ -930,6 +934,8 @@ void main() {
       expect(notesSide.color, AppColors.signal);
       expect(notesSide.width, 2.5);
 
+      await tester.tap(find.byTooltip('Filter notes'));
+      await tester.pumpAndSettle();
       // Unselected FilterChip ("Pinned") uses signal 2.5px border.
       final pinnedChip = find.widgetWithText(FilterChip, 'Pinned');
       final pinnedUnselectedMat = await focusAndReadChip(pinnedChip);
@@ -1105,6 +1111,8 @@ void main() {
           await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
           await tester.pumpAndSettle();
         } else {
+          await tester.tap(find.byTooltip('Filter notes'));
+          await tester.pumpAndSettle();
           await tester.tap(find.widgetWithText(FilterChip, 'Pinned'));
           await tester.pumpAndSettle();
           await tester.tap(find.textContaining('LongUnbrokenTitle_'));

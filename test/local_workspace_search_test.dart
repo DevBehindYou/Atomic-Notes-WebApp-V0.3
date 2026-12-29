@@ -668,6 +668,10 @@ void main() {
       expect(find.widgetWithText(ChoiceChip, 'All'), findsOneWidget);
       expect(find.widgetWithText(ChoiceChip, 'Notes'), findsOneWidget);
       expect(find.widgetWithText(ChoiceChip, 'To-dos'), findsOneWidget);
+      expect(find.byType(FilterChip), findsNothing);
+      await tester.ensureVisible(find.byTooltip('Filter notes'));
+      await tester.tap(find.byTooltip('Filter notes'));
+      await tester.pumpAndSettle();
       expect(find.widgetWithText(FilterChip, 'Pinned'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Important'), findsOneWidget);
       expect(tester.takeException(), isNull);

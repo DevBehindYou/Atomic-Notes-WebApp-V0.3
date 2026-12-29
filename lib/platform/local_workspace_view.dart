@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../database/note.dart' show NoteKind, newId;
 import '../theme/app_tokens.dart';
 import '../theme/appearance.dart';
+import '../theme/atomic_icons.dart';
 import '../theme/editorial.dart';
 import 'local_note_document.dart';
 import 'local_note_image_viewer.dart';
@@ -108,6 +109,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
   int _queryRevision = 0;
   LocalWorkspaceSearchIndex _searchIndex = LocalWorkspaceSearchIndex.empty();
   LocalSearchResult _searchResult = LocalSearchResult.empty();
+  bool _filtersExpanded = false;
   String _lastSearchText = '';
   String? _statusMessage;
   String? _errorMessage;
@@ -1017,7 +1019,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
         availableWidth < 480 ||
         (textScale > 1.25 && availableWidth < 360 * textScale);
     final stackActions =
-        !compact && (availableWidth < 620 || availableWidth < 420 * textScale);
+        !compact && (availableWidth < 660 || availableWidth < 450 * textScale);
     final actions = _phase != _LoadPhase.ready
         ? const <Widget>[]
         : <Widget>[
@@ -1063,7 +1065,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                           child: IconButton(
                             focusNode: _refreshButtonFocus,
                             onPressed: _busy ? null : _refresh,
-                            icon: const Icon(Icons.refresh),
+                            icon: const Icon(AtomicIcons.refresh),
                           ),
                         ),
                       ),
@@ -1071,7 +1073,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                   : OutlinedButton.icon(
                       focusNode: _refreshButtonFocus,
                       onPressed: _busy ? null : _refresh,
-                      icon: const Icon(Icons.refresh, size: 16),
+                      icon: const Icon(AtomicIcons.refresh, size: 16),
                       label: const Text('Refresh'),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
@@ -1259,7 +1261,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                 const SizedBox(height: AppSpace.md),
                 ElevatedButton.icon(
                   onPressed: _loadWorkspace,
-                  icon: const Icon(Icons.refresh, size: 18),
+                  icon: const Icon(AtomicIcons.refresh, size: 18),
                   label: const Text('Retry'),
                 ),
               ],
@@ -1328,12 +1330,12 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                 children: <Widget>[
                   ElevatedButton.icon(
                     onPressed: _busy ? null : () => _openCreate(NoteKind.text),
-                    icon: const Icon(Icons.note_add_outlined, size: 18),
+                    icon: const Icon(AtomicIcons.note, size: 18),
                     label: const Text('New text note'),
                   ),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : () => _openCreate(NoteKind.todo),
-                    icon: const Icon(Icons.checklist_outlined, size: 18),
+                    icon: const Icon(AtomicIcons.checklist, size: 18),
                     label: const Text('New checklist'),
                   ),
                 ],
@@ -1359,12 +1361,12 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
             labelText: 'Search notes',
             hintText: 'Title, text, checklist, or #tag',
             isDense: true,
-            prefixIcon: const Icon(Icons.search, size: 18),
+            prefixIcon: const Icon(AtomicIcons.search, size: 18),
             suffixIcon: hasText
                 ? IconButton(
                     tooltip: 'Clear search',
                     onPressed: _clearSearchText,
-                    icon: const Icon(Icons.close, size: 18),
+                    icon: const Icon(AtomicIcons.x, size: 18),
                   )
                 : null,
           ),
@@ -1377,22 +1379,40 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
             _buildTypeChip('All', LocalNoteFilter.all, activeFilter),
             _buildTypeChip('Notes', LocalNoteFilter.notes, activeFilter),
             _buildTypeChip('To-dos', LocalNoteFilter.todos, activeFilter),
-            _buildFlagChip(
-              'Pinned',
-              selected: _searchQuery.pinnedOnly,
-              onSelected: (value) => _applySearchQuery(
-                _searchQuery.copyWith(pinnedOnly: value),
-              ),
-            ),
-            _buildFlagChip(
-              'Important',
-              selected: _searchQuery.importantOnly,
-              onSelected: (value) => _applySearchQuery(
-                _searchQuery.copyWith(importantOnly: value),
-              ),
-            ),
+            Semantics(
+                expanded: _filtersExpanded,
+                child: IconButton(
+                  tooltip: 'Filter notes',
+                  isSelected:
+                      _searchQuery.pinnedOnly || _searchQuery.importantOnly,
+                  selectedIcon: Icon(AtomicIcons.adjustmentsHorizontal,
+                      color: context.colors.accentText),
+                  icon: const Icon(AtomicIcons.adjustmentsHorizontal),
+                  onPressed: () =>
+                      setState(() => _filtersExpanded = !_filtersExpanded),
+                )),
           ],
         ),
+        if (_filtersExpanded)
+          Wrap(
+            spacing: AppSpace.xs,
+            children: [
+              _buildFlagChip(
+                'Pinned',
+                selected: _searchQuery.pinnedOnly,
+                onSelected: (value) => _applySearchQuery(
+                  _searchQuery.copyWith(pinnedOnly: value),
+                ),
+              ),
+              _buildFlagChip(
+                'Important',
+                selected: _searchQuery.importantOnly,
+                onSelected: (value) => _applySearchQuery(
+                  _searchQuery.copyWith(importantOnly: value),
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }
@@ -1522,16 +1542,16 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                                       : () => controller.isOpen
                                           ? controller.close()
                                           : controller.open(),
-                                  icon: const Icon(Icons.add),
+                                  icon: const Icon(AtomicIcons.plus),
                                   label: const Text('New note')),
                           menuChildren: [
                             MenuItemButton(
                                 onPressed: () => _openCreate(NoteKind.text),
-                                leadingIcon: const Icon(Icons.notes),
+                                leadingIcon: const Icon(AtomicIcons.notes),
                                 child: const Text('Text note')),
                             MenuItemButton(
                                 onPressed: () => _openCreate(NoteKind.todo),
-                                leadingIcon: const Icon(Icons.checklist),
+                                leadingIcon: const Icon(AtomicIcons.checklist),
                                 child: const Text('Checklist')),
                           ])
                     else
@@ -1543,14 +1563,14 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                             focusNode: _newTextButtonFocus,
                             onPressed:
                                 _busy ? null : () => _openCreate(NoteKind.text),
-                            icon: const Icon(Icons.add, size: 18),
+                            icon: const Icon(AtomicIcons.plus, size: 18),
                             label: const Text('Text note'),
                           ),
                           OutlinedButton.icon(
                             focusNode: _newChecklistButtonFocus,
                             onPressed:
                                 _busy ? null : () => _openCreate(NoteKind.todo),
-                            icon: const Icon(Icons.checklist, size: 18),
+                            icon: const Icon(AtomicIcons.checklist, size: 18),
                             label: const Text('Checklist'),
                           ),
                         ],
@@ -1662,7 +1682,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
             fill: context.colors.surfaceRaised,
             child: Row(
               children: <Widget>[
-                Icon(Icons.lock_outline,
+                Icon(AtomicIcons.lock,
                     size: 18, color: context.colors.textSecondary),
                 const SizedBox(width: AppSpace.sm),
                 const Expanded(
@@ -1862,6 +1882,9 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
     return Semantics(
       selected: widget.selected,
       child: Material(
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : kThemeAnimationDuration,
         color: important ? c.inverseSurface : c.surface,
         shape: RoundedRectangleBorder(
           borderRadius: AppRadius.std,
@@ -1888,10 +1911,18 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
                     DataChip(
                       widget.kindLabel,
                       active: widget.selected,
-                      activeColor: context.colors.accentText,
+                      activeColor: c.inverseSurface,
                     ),
-                    if (widget.record.pinned) const DataChip('Pinned'),
-                    if (widget.record.important) const DataChip('Important'),
+                    if (widget.record.pinned)
+                      Icon(AtomicIcons.pin,
+                          size: 18,
+                          semanticLabel: 'Pinned',
+                          color: important ? c.onInverse : c.textPrimary),
+                    if (widget.record.important)
+                      Icon(AtomicIcons.starFilled,
+                          size: 18,
+                          semanticLabel: 'Important',
+                          color: c.isDark ? AtomicPalette.orange700 : c.accent),
                     if (widget.imageCount > 0)
                       DataChip(
                         widget.imageCount == 1
@@ -3164,21 +3195,21 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
           children: <Widget>[
             _buildFormatButton(
               label: 'Bold (Ctrl+B)',
-              icon: Icons.format_bold,
+              icon: AtomicIcons.bold,
               flag: LocalNoteTextStyle.bold,
               enabled: canFormat,
               active: (flags & LocalNoteTextStyle.bold) != 0,
             ),
             _buildFormatButton(
               label: 'Italic (Ctrl+I)',
-              icon: Icons.format_italic,
+              icon: AtomicIcons.italic,
               flag: LocalNoteTextStyle.italic,
               enabled: canFormat,
               active: (flags & LocalNoteTextStyle.italic) != 0,
             ),
             _buildFormatButton(
               label: 'Underline (Ctrl+U)',
-              icon: Icons.format_underlined,
+              icon: AtomicIcons.underline,
               flag: LocalNoteTextStyle.underline,
               enabled: canFormat,
               active: (flags & LocalNoteTextStyle.underline) != 0,
@@ -3192,7 +3223,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
             ),
             _buildFormatButton(
               label: 'Heading',
-              icon: Icons.title,
+              icon: AtomicIcons.letterT,
               flag: LocalNoteTextStyle.heading,
               enabled: canFormat,
               active: (flags & LocalNoteTextStyle.heading) != 0,
@@ -3200,18 +3231,18 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
             const SizedBox(width: AppSpace.xs),
             TextButton.icon(
               onPressed: disabled ? null : _addTextBlock,
-              icon: const Icon(Icons.notes, size: 16),
+              icon: const Icon(AtomicIcons.notes, size: 16),
               label: const Text('Add text'),
             ),
             TextButton.icon(
               onPressed: disabled ? null : _addChecklistBlock,
-              icon: const Icon(Icons.add, size: 16),
+              icon: const Icon(AtomicIcons.plus, size: 16),
               label: Text(widget.signedIn ? 'Add checklist item' : 'Add item'),
             ),
             TextButton.icon(
               focusNode: _addImageButtonFocus,
               onPressed: disabled || _mediaBusy ? null : _pickImage,
-              icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+              icon: const Icon(AtomicIcons.photoPlus, size: 16),
               label: Text(
                 'Add image (${_doc.imageCount}/$kLocalMaxImagesPerNote)',
               ),
@@ -3314,7 +3345,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                       tapTargetSize: MaterialTapTargetSize.padded,
                     ),
                     onPressed: disabled ? null : () => _removeBlock(index),
-                    icon: const Icon(Icons.delete_outline, size: 18),
+                    icon: const Icon(AtomicIcons.trash, size: 18),
                   ),
                 ],
               ),
@@ -3409,7 +3440,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                   onPressed:
                       disabled ? null : () => _toggleBlockChecklist(index),
                   icon: Icon(
-                    isChecklist ? Icons.notes : Icons.check_box_outlined,
+                    isChecklist ? AtomicIcons.notes : Icons.check_box_outlined,
                     size: 18,
                   ),
                 ),
@@ -3454,7 +3485,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                       tapTargetSize: MaterialTapTargetSize.padded,
                     ),
                     onPressed: disabled ? null : () => _removeBlock(index),
-                    icon: const Icon(Icons.close, size: 18),
+                    icon: const Icon(AtomicIcons.x, size: 18),
                   ),
                 ] else if (isChecklist)
                   IconButton(
@@ -3464,7 +3495,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                       tapTargetSize: MaterialTapTargetSize.padded,
                     ),
                     onPressed: disabled ? null : () => _removeBlock(index),
-                    icon: const Icon(Icons.close, size: 18),
+                    icon: const Icon(AtomicIcons.x, size: 18),
                   ),
               ],
             ),
@@ -3601,8 +3632,7 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                             : OutlinedButton.icon(
                                 focusNode: _deleteButtonFocus,
                                 onPressed: disabled ? null : widget.onDelete,
-                                icon:
-                                    const Icon(Icons.delete_outline, size: 18),
+                                icon: const Icon(AtomicIcons.trash, size: 18),
                                 label: const Text('Delete'),
                                 style: OutlinedButton.styleFrom(
                                   foregroundColor: context.colors.dangerText,

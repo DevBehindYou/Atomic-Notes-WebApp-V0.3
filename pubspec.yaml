@@ -17,6 +17,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/vaulty.gif
+    - assets/fonts/AtomicIcons-LICENSE.txt
     - assets/fonts/Figtree-OFL.txt
   fonts:
     - family: Roboto
@@ -33,6 +34,12 @@ flutter:
         - asset: assets/fonts/Roboto-BoldItalic.ttf
           weight: 700
           style: italic
+    - family: AtomicIcons
+      fonts:
+        - asset: assets/fonts/AtomicIcons.ttf
+    - family: AtomicIconsFilled
+      fonts:
+        - asset: assets/fonts/AtomicIconsFilled.ttf
     - family: Figtree
       fonts:
         - asset: assets/fonts/Figtree-Light.ttf

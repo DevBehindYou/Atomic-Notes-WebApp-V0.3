@@ -9,6 +9,7 @@ import 'local_notes_store_web.dart';
 import 'local_workspace_view.dart';
 import '../database/profile_store.dart';
 import '../theme/appearance.dart';
+import '../theme/atomic_icons.dart';
 import '../theme/app_tokens.dart';
 import '../theme/editorial.dart';
 import 'browser_record_boundary.dart';
@@ -81,7 +82,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _run(_checkSession);
+    _run(_checkSession, checkingSession: true);
   }
 
   @override
@@ -90,7 +91,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     if (_busy) {
       _recheckRequested = true;
     } else {
-      _run(_checkSession);
+      _run(_checkSession, checkingSession: true);
     }
   }
 
@@ -114,6 +115,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _availableSlots = null;
     _conflict = false;
     _workspace = GlobalKey<WorkspaceScreenState>();
+    _status = null;
     _projected = null;
     _snapshot = LocalNotesSnapshot([]);
     _pending = {};
@@ -155,12 +157,17 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     _cooldown = UploadCooldown(owner);
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(Future<void> Function() action,
+      {bool checkingSession = false}) async {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _status = null;
-      _availableSlots = null;
+      // A tab that resumed mid-push still needs its completion or recovery
+      // notice after the queued session check. Clear only on a new action.
+      if (!checkingSession) {
+        _status = null;
+        _availableSlots = null;
+      }
     });
     try {
       await action();
@@ -187,7 +194,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
         setState(() => _busy = false);
         if (_recheckRequested) {
           _recheckRequested = false;
-          unawaited(_run(_checkSession));
+          unawaited(_run(_checkSession, checkingSession: true));
         }
       }
     }
@@ -320,7 +327,17 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
     return [
       TextButton(
           onPressed: disabled ? null : () => _run(_sync),
-          child: const Text('Sync')),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (MediaQuery.sizeOf(context).width > 480) ...[
+              Icon(
+                  _pending.isEmpty
+                      ? AtomicIcons.cloudCheck
+                      : AtomicIcons.cloudUpload,
+                  size: 20),
+              const SizedBox(width: 6)
+            ],
+            const Text('Sync')
+          ])),
       MenuAnchor(
         builder: (context, controller, _) => IconButton(
             tooltip: 'Account menu',
@@ -328,19 +345,19 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                 ? null
                 : () =>
                     controller.isOpen ? controller.close() : controller.open(),
-            icon: const Icon(Icons.account_circle_outlined)),
+            icon: const Icon(AtomicIcons.userCircle)),
         menuChildren: [
           MenuItemButton(
-              leadingIcon: const Icon(Icons.auto_awesome_outlined),
+              leadingIcon: const Icon(AtomicIcons.coin),
               onPressed:
                   disabled ? null : () => setState(() => _showRewards = true),
               child: const Text('Rewards')),
           MenuItemButton(
-              leadingIcon: const Icon(Icons.palette_outlined),
+              leadingIcon: const Icon(AtomicIcons.palette),
               onPressed: () => showAppearance(context),
               child: const Text('Appearance')),
           MenuItemButton(
-              leadingIcon: const Icon(Icons.logout),
+              leadingIcon: const Icon(AtomicIcons.logout),
               onPressed: disabled
                   ? null
                   : () => _run(() async {
@@ -435,7 +452,10 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                         const Text(
                             'Sign in to the original account and check your session.'),
                         FilledButton(
-                            onPressed: _busy ? null : () => _run(_checkSession),
+                            onPressed: _busy
+                                ? null
+                                : () =>
+                                    _run(_checkSession, checkingSession: true),
                             child: const Text('Check session')),
                         TextButton(
                             onPressed:
@@ -460,6 +480,7 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
           Padding(
             padding: const EdgeInsets.only(bottom: AppSpace.md),
             child: EditorialModule(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -469,7 +490,18 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
                       child: Text(uploadCooldownMessage(retryAt)),
                     ),
                   if (_status case final message?)
-                    Semantics(liveRegion: true, child: Text(message)),
+                    Semantics(
+                        liveRegion: true,
+                        child: Row(children: [
+                          Icon(
+                              message == 'Notes are up to date.'
+                                  ? AtomicIcons.cloudCheck
+                                  : AtomicIcons.infoCircle,
+                              size: 21,
+                              color: context.colors.accentText),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(message, style: AppType.bodySm))
+                        ])),
                   if (slots != null || (signedIn && _conflict))
                     Wrap(
                       spacing: AppSpace.sm,

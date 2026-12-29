@@ -605,6 +605,8 @@ def _run_proof() -> dict[str, object]:
                     _wait_ax(ws, ("notes (103)",))
                     _require_tab(ws, "to-dos")
                     _key(ws, " ", "Space", 32)
+                    _require_tab(ws, "filter notes")
+                    _key(ws, "Enter", "Enter", 13)
                     _require_tab(ws, "pinned")
                     _key(ws, " ", "Space", 32)
                     _require_tab(ws, "important")
