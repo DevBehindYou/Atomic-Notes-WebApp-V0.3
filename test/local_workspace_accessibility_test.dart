@@ -300,6 +300,8 @@ void main() {
           await tester.pumpAndSettle();
         }
         await tester.ensureVisible(card);
+        await tester.pumpAndSettle();
+        expect(card.hitTestable(), findsOneWidget);
         await tester.tap(card);
         await tester.pumpAndSettle();
         expect(
@@ -307,6 +309,7 @@ void main() {
           isNull,
           reason: 'Editor overflow at ${size.width}x${size.height} @${scale}x',
         );
+        expect(find.widgetWithText(TextField, 'Title'), findsOneWidget);
         if (size.width == 320 && scale == 2.0) {
           final tagField =
               tester.getSize(find.widgetWithText(TextField, 'Add tag'));

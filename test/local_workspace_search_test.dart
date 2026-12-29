@@ -670,6 +670,8 @@ void main() {
       expect(find.widgetWithText(ChoiceChip, 'To-dos'), findsOneWidget);
       expect(find.byType(FilterChip), findsNothing);
       await tester.ensureVisible(find.byTooltip('Filter notes'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Filter notes').hitTestable(), findsOneWidget);
       await tester.tap(find.byTooltip('Filter notes'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(FilterChip, 'Pinned'), findsOneWidget);

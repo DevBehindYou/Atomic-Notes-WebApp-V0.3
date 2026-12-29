@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:atomic_notes_webapp/database/note.dart' show NoteKind;
 import 'package:atomic_notes_webapp/platform/local_notes_store.dart';
 import 'package:atomic_notes_webapp/platform/local_workspace_view.dart';
+import 'package:atomic_notes_webapp/theme/appearance.dart';
+import 'package:atomic_notes_webapp/theme/app_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -203,6 +205,114 @@ Future<void> _setSurface(WidgetTester tester, Size size,
 }
 
 void main() {
+  testWidgets(
+      'Appearance selection survives editor resize without disturbing the draft',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 800));
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Text note'));
+    await tester.pumpAndSettle();
+    final field = find.widgetWithText(TextField, 'Title');
+    await tester.enterText(field, 'Keep my draft');
+    for (final choice in ['Dark', 'Light', 'System']) {
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      await _setSurface(tester, const Size(390, 844));
+      await tester.pumpAndSettle();
+      final colors = tester.element(field).colors;
+      expect(colors.isDark, choice == 'Dark');
+      expect(colors.accent, AtomicPalette.orange500);
+      expect(tester.widget<TextField>(field).controller!.text, 'Keep my draft');
+      await _setSurface(tester, const Size(1280, 800));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    expect(store.createIds, isEmpty);
+  });
+
+  testWidgets(
+      'Account workspace shares the mixed editor and can return safely after resize',
+      (tester) async {
+    await _setSurface(tester, const Size(320, 568), textScale: 2);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    final snap = await store.readSnapshot();
+    await tester.pumpWidget(AtomicWebApp(
+        title: 'Synthetic account',
+        home: LocalWorkspaceScreen(
+          storeFactory: () async => store,
+          account: WorkspaceAccount(
+            actions: (editing) => [
+              TextButton(
+                  onPressed: editing ? null : () {}, child: const Text('Sync')),
+              IconButton(
+                  tooltip: 'Account menu',
+                  onPressed: () {},
+                  icon: const Icon(Icons.person)),
+            ],
+            notice: const SizedBox.shrink(),
+            snapshot: snap,
+            pending: const {},
+            busy: false,
+          ),
+        )));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Account menu').hitTestable(), findsOneWidget);
+    expect(find.text('Sync').hitTestable(), findsOneWidget);
+    expect(find.text('LOCAL ONLY'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('New note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Text note'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final title = find.widgetWithText(TextField, 'Title');
+    await tester.enterText(title, 'Project update');
+    await _setSurface(tester, const Size(1440, 920));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(title).controller!.text, 'Project update');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Body'), 'Mixed #fieldwork');
+    await tester.tap(find.text('Add checklist item'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Item 1'), 'Verify');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(store.records, hasLength(1));
+    expect(find.text('Project update'), findsOneWidget);
+    expect(find.textContaining('atomic-notes:rich-document'), findsNothing);
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Search notes'), '#fieldwork');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'To-dos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Project update'), findsOneWidget);
+    await tester.tap(find.text('Project update'));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Item 1'))
+            .controller!
+            .text,
+        'Verify');
+    expect(tester.takeException(), isNull);
+  });
+
   tearDown(() {
     // View values are reset inside tests via addTearDown.
   });
