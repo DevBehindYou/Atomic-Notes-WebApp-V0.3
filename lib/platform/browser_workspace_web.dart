@@ -396,6 +396,11 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
       };
     }
     final hidden = _checking || _suspended;
+    final upToDate = _status == 'Notes are up to date.' &&
+        !_busy &&
+        _cooldown?.retryAt == null &&
+        _availableSlots == null &&
+        !_conflict;
     final workspace = LocalWorkspaceScreen(
       key: _workspace,
       storeFactory: () async => LocalProfileNotesStore.forAccount(store,
@@ -416,7 +421,9 @@ class _WorkspaceState extends State<_Workspace> with WidgetsBindingObserver {
           }),
       account: WorkspaceAccount(
           actions: _actions,
-          notice: _buildWorkspaceStatus(true),
+          syncSummary: upToDate ? _status : null,
+          notice:
+              upToDate ? const SizedBox.shrink() : _buildWorkspaceStatus(true),
           snapshot: _snapshot,
           pending: _pending,
           busy: _busy),

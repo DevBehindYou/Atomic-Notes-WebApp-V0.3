@@ -72,11 +72,13 @@ class WorkspaceAccount {
   const WorkspaceAccount(
       {required this.actions,
       required this.notice,
+      this.syncSummary,
       required this.snapshot,
       required this.pending,
       required this.busy});
   final List<Widget> Function(bool editing) actions;
   final Widget notice;
+  final String? syncSummary;
   final LocalNotesSnapshot snapshot;
   final Set<String> pending;
   final bool busy;
@@ -1168,27 +1170,29 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
   }
 
   Widget _buildLocalNotice() {
-    return const EditorialModule(
-      padding: EdgeInsets.all(AppSpace.sm + 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Wrap(
-            spacing: AppSpace.xs,
-            runSpacing: AppSpace.xs,
-            children: <Widget>[
-              DataChip('Local only', active: true),
-              DataChip('Cloud sync unavailable'),
-            ],
-          ),
-          SizedBox(height: AppSpace.sm),
-          Text(
-            'Notes are saved in this browser’s site data only. Clearing browser data removes local notes. Google sign-in and Drive sync are unavailable in this mode.',
-            style: AppType.bodySm,
-          ),
-        ],
-      ),
-    );
+    const scope = Wrap(spacing: 4, runSpacing: 4, children: [
+      DataChip('Local only', active: true),
+      DataChip('Cloud sync unavailable'),
+    ]);
+    const warning = Text(
+        'Notes are saved in this browser’s site data only. Clearing browser data removes local notes. Google sign-in and Drive sync are unavailable in this mode.',
+        style: AppType.bodySm);
+    return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: LayoutBuilder(builder: (context, bounds) {
+          final wide =
+              bounds.maxWidth > 860 * MediaQuery.textScalerOf(context).scale(1);
+          if (wide) {
+            return const Row(children: [
+              scope,
+              SizedBox(width: 16),
+              Expanded(child: warning)
+            ]);
+          }
+          return const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [scope, SizedBox(height: 8), warning]);
+        }));
   }
 
   Widget _buildStatusBanner() {
@@ -1319,6 +1323,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
 
   Widget _welcome(int count, Widget create, {required bool compact}) {
     final c = context.colors;
+    final synced = widget.account?.syncSummary;
     final hour = DateTime.now().hour;
     final greeting = hour < 12
         ? 'Good morning'
@@ -1339,21 +1344,49 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
           Text(greeting,
               style: roomy ? AppType.headlineSm : AppType.bodyMedium15),
           const SizedBox(height: 3),
-          Text(count == 1 ? '1 note' : '$count notes',
-              style: AppType.bodyMd.copyWith(color: c.textSecondary)),
+          Wrap(
+              spacing: 10,
+              runSpacing: 3,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(count == 1 ? '1 note' : '$count notes',
+                    style: AppType.bodyMd.copyWith(color: c.textSecondary)),
+                if (synced != null)
+                  Semantics(
+                      liveRegion: true,
+                      child: Text(synced,
+                          style:
+                              AppType.bodySm.copyWith(color: c.textSecondary))),
+              ]),
         ])),
       ]);
       if (compact || scale > 1.5 || MediaQuery.sizeOf(context).height < 480) {
-        return Align(
-            alignment: AlignmentDirectional.centerStart, child: create);
+        return Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              create,
+              if (synced != null)
+                Semantics(
+                    liveRegion: true,
+                    child: Text(synced, style: AppType.bodySm))
+            ]);
       }
       return DecoratedBox(
           decoration:
               BoxDecoration(borderRadius: AppRadius.lg, color: c.surface),
           child: Padding(
               padding: EdgeInsets.all(roomy ? 20 : 14),
-              child: roomy
-                  ? Row(children: [Expanded(child: summary), create])
+              child: roomy ||
+                      (widget.account != null &&
+                          bounds.maxWidth >= 310 &&
+                          scale <= 1.2)
+                  ? Row(children: [
+                      Expanded(child: summary),
+                      const SizedBox(width: 8),
+                      create
+                    ])
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -1367,55 +1400,68 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
   Widget _buildSearchAndFilters() {
     final activeFilter = _searchQuery.filter;
     final hasText = _searchController.text.isNotEmpty;
+    final search = TextField(
+      focusNode: _searchFieldFocus,
+      controller: _searchController,
+      textInputAction: TextInputAction.search,
+      decoration: InputDecoration(
+        labelText: 'Search notes',
+        enabledBorder: const OutlineInputBorder(
+            borderRadius: AppRadius.chip, borderSide: BorderSide.none),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: AppRadius.chip,
+            borderSide: BorderSide(color: context.colors.accentText, width: 2)),
+        hintText: 'Title, text, checklist, or #tag',
+        isDense: true,
+        prefixIcon: const Icon(AtomicIcons.search, size: 18),
+        suffixIcon: hasText
+            ? IconButton(
+                tooltip: 'Clear search',
+                onPressed: _clearSearchText,
+                icon: const Icon(AtomicIcons.x, size: 18),
+              )
+            : null,
+      ),
+    );
+    final filters = Wrap(
+      spacing: AppSpace.xs,
+      runSpacing: AppSpace.xs,
+      children: <Widget>[
+        _buildTypeChip('All', LocalNoteFilter.all, activeFilter),
+        _buildTypeChip('Notes', LocalNoteFilter.notes, activeFilter),
+        _buildTypeChip('To-dos', LocalNoteFilter.todos, activeFilter),
+        Semantics(
+            expanded: _filtersExpanded,
+            child: IconButton(
+              tooltip: 'Filter notes',
+              isSelected: _searchQuery.pinnedOnly || _searchQuery.importantOnly,
+              selectedIcon: Icon(AtomicIcons.adjustmentsHorizontal,
+                  color: context.colors.accentText),
+              icon: const Icon(AtomicIcons.adjustmentsHorizontal),
+              onPressed: () =>
+                  setState(() => _filtersExpanded = !_filtersExpanded),
+            )),
+      ],
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        TextField(
-          focusNode: _searchFieldFocus,
-          controller: _searchController,
-          textInputAction: TextInputAction.search,
-          decoration: InputDecoration(
-            labelText: 'Search notes',
-            enabledBorder: const OutlineInputBorder(
-                borderRadius: AppRadius.chip, borderSide: BorderSide.none),
-            focusedBorder: OutlineInputBorder(
-                borderRadius: AppRadius.chip,
-                borderSide:
-                    BorderSide(color: context.colors.accentText, width: 2)),
-            hintText: 'Title, text, checklist, or #tag',
-            isDense: true,
-            prefixIcon: const Icon(AtomicIcons.search, size: 18),
-            suffixIcon: hasText
-                ? IconButton(
-                    tooltip: 'Clear search',
-                    onPressed: _clearSearchText,
-                    icon: const Icon(AtomicIcons.x, size: 18),
-                  )
-                : null,
-          ),
-        ),
-        const SizedBox(height: AppSpace.sm),
-        Wrap(
-          spacing: AppSpace.xs,
-          runSpacing: AppSpace.xs,
-          children: <Widget>[
-            _buildTypeChip('All', LocalNoteFilter.all, activeFilter),
-            _buildTypeChip('Notes', LocalNoteFilter.notes, activeFilter),
-            _buildTypeChip('To-dos', LocalNoteFilter.todos, activeFilter),
-            Semantics(
-                expanded: _filtersExpanded,
-                child: IconButton(
-                  tooltip: 'Filter notes',
-                  isSelected:
-                      _searchQuery.pinnedOnly || _searchQuery.importantOnly,
-                  selectedIcon: Icon(AtomicIcons.adjustmentsHorizontal,
-                      color: context.colors.accentText),
-                  icon: const Icon(AtomicIcons.adjustmentsHorizontal),
-                  onPressed: () =>
-                      setState(() => _filtersExpanded = !_filtersExpanded),
-                )),
-          ],
-        ),
+      children: [
+        LayoutBuilder(builder: (context, bounds) {
+          final scale = MediaQuery.textScalerOf(context).scale(1);
+          if (bounds.maxWidth >= 740 * scale) {
+            return Row(children: [
+              Expanded(
+                  child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 540),
+                      child: search)),
+              const SizedBox(width: 24),
+              filters
+            ]);
+          }
+          return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [search, const SizedBox(height: 8), filters]);
+        }),
         if (_filtersExpanded)
           Wrap(
             spacing: AppSpace.xs,
@@ -1536,6 +1582,7 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
             .floor()
             .clamp(1, 5);
     final gap = width >= 900 ? 18.0 : 12.0;
+    final quickCreate = !compact && width >= 360 && width < 740 && scale <= 1.2;
     final visible = _visibleListNotes;
     final filtered = _searchResult.hasActiveCriteria;
     return Shortcuts(
@@ -1568,8 +1615,25 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                             .length,
                         widget.account != null
                             ? MenuAnchor(
-                                builder: (context, controller, _) =>
-                                    FilledButton.icon(
+                                builder: (context, controller, _) => quickCreate
+                                    ? IconButton.filled(
+                                        focusNode: _newTextButtonFocus,
+                                        style: IconButton.styleFrom(
+                                            backgroundColor:
+                                                context.colors.accent,
+                                            foregroundColor:
+                                                AtomicPalette.black,
+                                            minimumSize: const Size(56, 56)),
+                                        tooltip: 'New note',
+                                        icon: const Icon(AtomicIcons.plus,
+                                            size: 28),
+                                        onPressed: _busy
+                                            ? null
+                                            : () => controller.isOpen
+                                                ? controller.close()
+                                                : controller.open(),
+                                      )
+                                    : FilledButton.icon(
                                         focusNode: _newTextButtonFocus,
                                         onPressed: _busy
                                             ? null
@@ -1619,12 +1683,14 @@ class WorkspaceScreenState extends State<LocalWorkspaceScreen> {
                         compact: compact),
                     const SizedBox(height: AppSpace.sm),
                     _buildSearchAndFilters(),
-                    const SizedBox(height: AppSpace.sm),
-                    SectionHeader(
-                      filtered
-                          ? 'Results (${visible.length})'
-                          : 'Notes (${visible.length})',
-                    ),
+                    if (widget.account == null || filtered) ...[
+                      const SizedBox(height: AppSpace.sm),
+                      SectionHeader(
+                        filtered
+                            ? 'Results (${visible.length})'
+                            : 'Notes (${visible.length})',
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -2016,7 +2082,7 @@ class _LocalNoteCardState extends State<_LocalNoteCard> {
                     if (stamp.isNotEmpty)
                       Text(stamp,
                           style: AppType.bodySm.copyWith(color: detail)),
-                    if (widget.kindLabel != 'Text')
+                    if (widget.kindLabel != 'Text' && checks.isEmpty)
                       Text(widget.kindLabel.toUpperCase(),
                           style: AppType.labelMonoSm.copyWith(color: detail)),
                     if (widget.imageCount > 0)

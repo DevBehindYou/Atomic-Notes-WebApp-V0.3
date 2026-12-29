@@ -235,12 +235,12 @@ void main() {
           tester.getTopLeft(cards.at(0)).dy, tester.getTopLeft(cards.at(1)).dy);
       expect(tester.getTopLeft(cards.at(0)).dx,
           lessThan(tester.getTopLeft(cards.at(1)).dx));
+      await tester.ensureVisible(cards.first);
+      await tester.pumpAndSettle();
       if (size.width == 390) {
         expect(tester.getTopLeft(cards.at(2)).dy,
             greaterThan(tester.getTopLeft(cards.at(0)).dy));
       }
-      await tester.ensureVisible(cards.first);
-      await tester.pumpAndSettle();
       await tester.tap(cards.first);
       await tester.pumpAndSettle();
       expect(find.byType(SliverList), findsNothing);
@@ -248,7 +248,9 @@ void main() {
       expect(find.widgetWithText(TextField, 'Body'), findsOneWidget);
       for (final label in ['Title', 'Body']) {
         final field = find.widgetWithText(TextField, label);
-        expect(tester.getSemantics(field).label, contains(label));
+        final input =
+            find.descendant(of: field, matching: find.byType(EditableText));
+        expect(tester.getSemantics(input).label, contains(label));
       }
       await tester.tap(find.byTooltip('Back to notes'));
       await tester.pumpAndSettle();
