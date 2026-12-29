@@ -48,6 +48,7 @@ class AppTheme {
       scaffoldBackgroundColor: AppColors.paper,
       canvasColor: AppColors.paper,
       fontFamily: AppFonts.body,
+      fontFamilyFallback: AppFonts.fallbackChain,
       splashFactory: InkRipple.splashFactory,
 
       textTheme: const TextTheme(
@@ -168,6 +169,7 @@ class AppTheme {
         backgroundColor: AppColors.ink,
         contentTextStyle: TextStyle(
           fontFamily: AppFonts.body,
+          fontFamilyFallback: AppFonts.fallbackChain,
           fontSize: 14,
           color: AppColors.onInk,
         ),

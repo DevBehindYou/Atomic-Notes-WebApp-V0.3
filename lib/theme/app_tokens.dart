@@ -117,6 +117,8 @@ class AppFonts {
   static const String display = 'BebasNeue';
   static const String body = 'HankenGrotesk';
   static const String mono = 'JetBrainsMono';
+  static const String fallback = 'Roboto';
+  static const List<String> fallbackChain = <String>[fallback, mono];
 }
 
 /// The type scale, adapted from the design system's web sizes down to phone
@@ -128,6 +130,7 @@ class AppType {
   // ---- Display / headings (Bebas Neue) ----------------------------------
   static const TextStyle displayLg = TextStyle(
     fontFamily: AppFonts.display,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 48,
     fontWeight: FontWeight.w400,
     height: 1.0,
@@ -137,6 +140,7 @@ class AppType {
 
   static const TextStyle headlineLg = TextStyle(
     fontFamily: AppFonts.display,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 36,
     fontWeight: FontWeight.w400,
     height: 1.1,
@@ -146,6 +150,7 @@ class AppType {
 
   static const TextStyle headlineMd = TextStyle(
     fontFamily: AppFonts.display,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 26,
     fontWeight: FontWeight.w400,
     height: 1.2,
@@ -155,6 +160,7 @@ class AppType {
 
   static const TextStyle headlineSm = TextStyle(
     fontFamily: AppFonts.display,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 20,
     fontWeight: FontWeight.w400,
     height: 1.2,
@@ -165,6 +171,7 @@ class AppType {
   /// Button / CTA label.
   static const TextStyle cta = TextStyle(
     fontFamily: AppFonts.display,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 18,
     fontWeight: FontWeight.w400,
     height: 1.0,
@@ -175,6 +182,7 @@ class AppType {
   // ---- Body (Hanken Grotesk) -------------------------------------------
   static const TextStyle bodyLg = TextStyle(
     fontFamily: AppFonts.body,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 17,
     fontWeight: FontWeight.w400,
     height: 1.6,
@@ -183,6 +191,7 @@ class AppType {
 
   static const TextStyle bodyMd = TextStyle(
     fontFamily: AppFonts.body,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 15,
     fontWeight: FontWeight.w400,
     height: 1.5,
@@ -191,6 +200,7 @@ class AppType {
 
   static const TextStyle bodySm = TextStyle(
     fontFamily: AppFonts.body,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 13,
     fontWeight: FontWeight.w400,
     height: 1.45,
@@ -199,6 +209,7 @@ class AppType {
 
   static const TextStyle bodyMedium15 = TextStyle(
     fontFamily: AppFonts.body,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 15,
     fontWeight: FontWeight.w500,
     height: 1.4,
@@ -209,6 +220,7 @@ class AppType {
   /// Small uppercase technical label: dates, tags, counts, section eyebrows.
   static const TextStyle labelMono = TextStyle(
     fontFamily: AppFonts.mono,
+    fontFamilyFallback: <String>[AppFonts.fallback],
     fontSize: 11,
     fontWeight: FontWeight.w500,
     height: 1.4,
@@ -218,6 +230,7 @@ class AppType {
 
   static const TextStyle labelMonoSm = TextStyle(
     fontFamily: AppFonts.mono,
+    fontFamilyFallback: <String>[AppFonts.fallback],
     fontSize: 9.5,
     fontWeight: FontWeight.w500,
     height: 1.4,
@@ -228,6 +241,7 @@ class AppType {
   /// Numerals in stat modules.
   static const TextStyle statNumber = TextStyle(
     fontFamily: AppFonts.display,
+    fontFamilyFallback: AppFonts.fallbackChain,
     fontSize: 32,
     fontWeight: FontWeight.w400,
     height: 1.0,

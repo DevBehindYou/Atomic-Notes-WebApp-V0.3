@@ -41,10 +41,17 @@ final class _SyncGateway implements GatewayClient {
 
 Widget browserWorkspace({GatewayClient? gateway}) => MaterialApp(
       title: 'Atomic Notes',
-      theme: ThemeData(colorSchemeSeed: const Color(0xff5147bb)),
+      theme: ThemeData(
+        colorSchemeSeed: const Color(0xff5147bb),
+        fontFamily: 'Roboto',
+        fontFamilyFallback: const <String>['JetBrainsMono'],
+      ),
       darkTheme: ThemeData(
-          colorSchemeSeed: const Color(0xffaaa3ff),
-          brightness: Brightness.dark),
+        colorSchemeSeed: const Color(0xffaaa3ff),
+        brightness: Brightness.dark,
+        fontFamily: 'Roboto',
+        fontFamilyFallback: const <String>['JetBrainsMono'],
+      ),
       home: _Workspace(gateway ?? GatewayClient()),
     );
 
