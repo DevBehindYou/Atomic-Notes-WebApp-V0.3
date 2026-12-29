@@ -3480,7 +3480,6 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
             focusedBorder: UnderlineInputBorder(
                 borderSide:
                     BorderSide(color: context.colors.accentText, width: 2)),
-            floatingLabelBehavior: FloatingLabelBehavior.never,
             contentPadding:
                 const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
             labelText: label,
@@ -3768,7 +3767,6 @@ class _LocalNoteEditorState extends State<_LocalNoteEditor> {
                           .copyWith(fontWeight: FontWeight.w600),
                       decoration: InputDecoration(
                         filled: false,
-                        floatingLabelBehavior: FloatingLabelBehavior.never,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: UnderlineInputBorder(

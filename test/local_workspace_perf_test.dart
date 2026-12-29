@@ -308,7 +308,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.bySemanticsLabel(RegExp(r'Image 1 of 3')));
+      final preview = find.bySemanticsLabel(RegExp(r'Image 1 of 3'));
+      await tester.ensureVisible(preview);
+      await tester.pumpAndSettle();
+      expect(preview.hitTestable(), findsOneWidget);
+      await tester.tap(preview);
       await tester.pump();
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 180)),

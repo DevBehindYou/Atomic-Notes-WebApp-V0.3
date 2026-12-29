@@ -205,6 +205,60 @@ Future<void> _setSurface(WidgetTester tester, Size size,
 }
 
 void main() {
+  testWidgets('Card grid opens a focused editor and Back preserves the filter',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 900));
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+    });
+    final store = _FakeLocalNotesStore();
+    for (var i = 0; i < 6; i++) {
+      await store.createNote(LocalNoteDraft(
+          id: '00000000-0000-4000-8000-00000000000$i',
+          kind: NoteKind.text,
+          title: 'Sketch $i',
+          body: 'Project brief #design'));
+    }
+    await tester.pumpWidget(LocalWorkspaceApp(storeFactory: () async => store));
+    await tester.pumpAndSettle();
+    final search = find.widgetWithText(TextField, 'Search notes');
+    await tester.enterText(search, '#design');
+    await tester.pumpAndSettle();
+    final cards = find.descendant(
+        of: find.byType(SliverList), matching: find.textContaining('Sketch '));
+    for (final size in [const Size(1280, 900), const Size(390, 900)]) {
+      await _setSurface(tester, size);
+      await tester.pumpAndSettle();
+      expect(
+          tester.getTopLeft(cards.at(0)).dy, tester.getTopLeft(cards.at(1)).dy);
+      expect(tester.getTopLeft(cards.at(0)).dx,
+          lessThan(tester.getTopLeft(cards.at(1)).dx));
+      if (size.width == 390) {
+        expect(tester.getTopLeft(cards.at(2)).dy,
+            greaterThan(tester.getTopLeft(cards.at(0)).dy));
+      }
+      await tester.ensureVisible(cards.first);
+      await tester.pumpAndSettle();
+      await tester.tap(cards.first);
+      await tester.pumpAndSettle();
+      expect(find.byType(SliverList), findsNothing);
+      expect(search, findsNothing);
+      expect(find.widgetWithText(TextField, 'Body'), findsOneWidget);
+      for (final label in ['Title', 'Body']) {
+        final field = find.widgetWithText(TextField, label);
+        expect(tester.getSemantics(field).label, contains(label));
+      }
+      await tester.tap(find.byTooltip('Back to notes'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(search).controller!.text, '#design');
+      expect(find.text('RESULTS (6)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    expect(store.updateCalls, 0);
+  });
+
   testWidgets(
       'Appearance selection survives editor resize without disturbing the draft',
       (tester) async {
